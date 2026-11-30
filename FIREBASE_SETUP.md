@@ -75,7 +75,7 @@ After testing, update your Realtime Database rules:
 
 2. Share the URL with your friends:
    ```
-   https://RITH-1437.github.io/Trading
+   https://RITH-1437.github.io/Trading-discipline
    ```
 
 ## How It Works

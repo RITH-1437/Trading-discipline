@@ -33,12 +33,13 @@ This will install:
 
 ### Step 3: Verify Environment Variables
 
-Your credentials are already configured in `.env`:
+Copy `.env.example` to `.env` and fill in your MT5 and Firebase settings:
 
 ```
-MT5_ACCOUNT=159825187
-MT5_PASSWORD=Iloveyou@096
-MT5_SERVER=Exness-MT5Real20
+MT5_ACCOUNT=your_mt5_account_number
+MT5_PASSWORD=your_mt5_password
+MT5_SERVER=your_mt5_server
+FIREBASE_CREDENTIALS_PATH=firebase-credentials.json
 ```
 
 ⚠️ **Important**: Keep the `.env` file secure and never commit it to Git!
@@ -55,8 +56,8 @@ python mt5_connector.py
 You should see:
 
 ```
-✅ Connected to MT5 account: 159825187
-Server: Exness-MT5Real20
+✅ Connected to MT5 account: <your_account>
+Server: <your_server>
 Balance: [Your current balance]
 ✅ Firebase initialized
 🔄 Performing initial sync...

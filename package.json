@@ -2,7 +2,7 @@
   "name": "trading-discipline-dashboard",
   "version": "1.0.0",
   "type": "module",
-  "homepage": "https://RITH-1437.github.io/Trading",
+  "homepage": "https://RITH-1437.github.io/Trading-discipline",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",

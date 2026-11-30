@@ -15,14 +15,27 @@ load_dotenv()
 
 class MT5Connector:
     def __init__(self):
-        self.account = int(os.getenv('MT5_ACCOUNT', '159825187'))
-        self.password = os.getenv('MT5_PASSWORD', 'Iloveyou@096')
-        self.server = os.getenv('MT5_SERVER', 'Exness-MT5Real20')
+        account_raw = os.getenv('MT5_ACCOUNT', '').strip()
+        self.account = int(account_raw) if account_raw else 0
+        self.password = os.getenv('MT5_PASSWORD', '').strip()
+        self.server = os.getenv('MT5_SERVER', '').strip()
+        self.firebase_credentials_path = os.getenv(
+            'FIREBASE_CREDENTIALS_PATH',
+            'firebase-credentials.json'
+        ).strip()
+        self.firebase_database_url = os.getenv(
+            'FIREBASE_DATABASE_URL',
+            'https://trading-discipline-default-rtdb.asia-southeast1.firebasedatabase.app'
+        ).strip()
         self.last_processed_ticket = None
         self.db_ref = None
         
     def initialize_mt5(self):
         """Initialize MT5 connection with better error handling"""
+        if not self.account or not self.password or not self.server:
+            print("❌ Missing MT5_ACCOUNT, MT5_PASSWORD, or MT5_SERVER in environment (.env)")
+            return False
+
         # First shutdown any existing connection
         mt5.shutdown()
         time.sleep(1)
@@ -74,9 +87,12 @@ class MT5Connector:
             print("✅ Firebase already initialized")
         except ValueError:
             # Initialize Firebase with Realtime Database URL
-            cred = credentials.Certificate('trading-discipline-firebase-adminsdk-fbsvc-87fcbedaa6.json')
+            if not os.path.exists(self.firebase_credentials_path):
+                print(f"❌ Firebase credentials file not found: {self.firebase_credentials_path}")
+                return False
+            cred = credentials.Certificate(self.firebase_credentials_path)
             firebase_admin.initialize_app(cred, {
-                'databaseURL': 'https://trading-discipline-default-rtdb.asia-southeast1.firebasedatabase.app'
+                'databaseURL': self.firebase_database_url
             })
             print("✅ Firebase initialized")
         

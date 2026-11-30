@@ -105,12 +105,12 @@ export const MT5Status: React.FC<MT5StatusProps> = ({ tradesCount }) => {
         {/* Account Info */}
         <div className="flex items-center justify-between">
           <span className="text-gray-400">Account:</span>
-          <span className="text-dark-text font-medium">{mt5Status?.account || '159825187'}</span>
+          <span className="text-dark-text font-medium">{mt5Status?.account || '—'}</span>
         </div>
 
         <div className="flex items-center justify-between">
           <span className="text-gray-400">Server:</span>
-          <span className="text-dark-text font-medium">{mt5Status?.server || 'Exness-MT5Real20'}</span>
+          <span className="text-dark-text font-medium">{mt5Status?.server || '—'}</span>
         </div>
 
         {/* Sync Info */}
