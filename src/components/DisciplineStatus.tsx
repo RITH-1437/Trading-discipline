@@ -106,12 +106,14 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
   };
 
   return (
-    <div className="bg-dark-card border border-dark-border rounded-lg p-6">
-      <div className="flex justify-between items-center mb-4">
-        <h2 className="text-xl font-bold text-dark-text">Discipline Rules</h2>
+    <div className="dash-card p-5 sm:p-6">
+      <div className="mb-5 flex items-center justify-between gap-3">
+        <h2 className="text-lg font-bold tracking-tight text-dark-text sm:text-xl">Discipline Rules</h2>
         <button
+          type="button"
           onClick={() => setIsEditing(!isEditing)}
-          className="text-sm text-blue-500 hover:text-blue-400"
+          aria-expanded={isEditing}
+          className="dash-focus inline-flex min-h-[44px] items-center rounded-md px-3 py-2 text-sm font-medium text-blue-400 transition-colors hover:bg-blue-500/10 hover:text-blue-300 active:bg-blue-500/20 sm:min-h-[36px] sm:py-1.5"
         >
           {isEditing ? 'Cancel' : 'Edit'}
         </button>
@@ -120,10 +122,11 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
       {isEditing ? (
         <div className="space-y-4">
           <div>
-            <label className="block text-sm font-medium mb-2 text-gray-400">
+            <label htmlFor="max-daily-loss" className="mb-2 block text-sm font-medium text-gray-300">
               Max Daily Loss (% of balance)
             </label>
             <input
+              id="max-daily-loss"
               type="number"
               step="0.1"
               min="0"
@@ -131,16 +134,16 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
               value={maxLoss}
               onChange={(e) => setMaxLoss(e.target.value)}
               placeholder="5-7%"
-              className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                       text-dark-text focus:outline-none focus:border-blue-500"
+              className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-blue-500 focus:outline-none"
             />
           </div>
           
           <div>
-            <label className="block text-sm font-medium mb-2 text-gray-400">
+            <label htmlFor="daily-profit-target" className="mb-2 block text-sm font-medium text-gray-300">
               Daily Profit Target (% of balance)
             </label>
             <input
+              id="daily-profit-target"
               type="number"
               step="0.1"
               min="0"
@@ -148,53 +151,52 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
               value={profitTarget}
               onChange={(e) => setProfitTarget(e.target.value)}
               placeholder="15-18%"
-              className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                       text-dark-text focus:outline-none focus:border-blue-500"
+              className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-blue-500 focus:outline-none"
             />
           </div>
           
           <button
+            type="button"
             onClick={handleSaveRules}
-            className="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold 
-                     rounded-lg transition-colors duration-200"
+            className="dash-focus min-h-[44px] w-full rounded-lg bg-blue-600 py-2.5 font-semibold text-white transition-colors duration-200 hover:bg-blue-500 active:bg-blue-700"
           >
             Save Rules
           </button>
         </div>
       ) : (
         <>
-          <div className="space-y-3 mb-6">
-            <div className="bg-dark-bg rounded-lg p-3 mb-4">
-              <div className="text-xs text-gray-400 mb-1">Today's Starting Balance</div>
-              <div className="text-lg font-bold text-dark-text">{todayStartBalance.toFixed(2)}¢</div>
+          <div className="mb-6 space-y-3">
+            <div className="mb-4 rounded-lg border border-dark-border/60 bg-dark-bg p-3.5">
+              <div className="mb-1 text-xs text-gray-400">Today's Starting Balance</div>
+              <div className="text-lg font-bold text-dark-text tabular-nums">{todayStartBalance.toFixed(2)}¢</div>
             </div>
             
-            <div className="flex justify-between items-center text-sm">
+            <div className="flex items-center justify-between gap-2 text-sm">
               <span className="text-gray-400">Max Daily Loss:</span>
-              <span className="text-loss font-medium">
+              <span className="font-medium text-loss tabular-nums">
                 {rules.maxDailyLossPercent}% (-{((todayStartBalance * rules.maxDailyLossPercent) / 100).toFixed(2)}¢)
               </span>
             </div>
-            <div className="flex justify-between items-center text-sm">
+            <div className="flex items-center justify-between gap-2 text-sm">
               <span className="text-gray-400">Daily Target:</span>
-              <span className="text-profit font-medium">
+              <span className="font-medium text-profit tabular-nums">
                 {rules.dailyProfitTargetPercent}% (+{((todayStartBalance * rules.dailyProfitTargetPercent) / 100).toFixed(2)}¢)
               </span>
             </div>
             
             {todayTrades.length > 0 && (
-              <div className="flex justify-between items-center text-sm pt-2 border-t border-dark-border mt-3">
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-dark-border pt-2.5 text-sm">
                 <span className="text-gray-400">Today's P/L:</span>
-                <span className={`font-bold ${todayProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
+                <span className={`font-bold tabular-nums ${todayProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
                   {todayProfitLoss >= 0 ? '+' : ''}{todayProfitLoss.toFixed(2)}¢
                 </span>
               </div>
             )}
           </div>
           
-          <div className={`border-2 rounded-lg p-6 text-center ${status.color}`}>
-            <div className="text-4xl mb-2">{status.icon}</div>
-            <div className="text-3xl font-bold mb-2">{status.text}</div>
+          <div className={`rounded-lg border-2 p-5 text-center sm:p-6 ${status.color}`}>
+            <div className="mb-2 text-3xl sm:text-4xl" aria-hidden="true">{status.icon}</div>
+            <div className="mb-2 text-2xl font-bold tracking-tight sm:text-3xl">{status.text}</div>
             <div className="text-sm opacity-90">{status.message}</div>
           </div>
         </>

@@ -23,11 +23,11 @@ export const BalanceChart: React.FC<BalanceChartProps> = ({
   
   if (!latestDay) {
     return (
-      <div className="bg-dark-card border border-dark-border rounded-lg p-5 hover:border-blue-500 transition-colors duration-200">
-        <div className="flex justify-between items-start mb-3">
-          <h3 className="text-lg font-bold text-dark-text">Balance Chart</h3>
+      <div className="dash-card p-5 sm:p-6">
+        <div className="mb-3 flex items-start justify-between">
+          <h2 className="text-lg font-bold tracking-tight text-dark-text sm:text-xl">Balance Chart</h2>
         </div>
-        <p className="text-gray-500 text-center text-sm py-4">No data</p>
+        <p className="py-4 text-center text-sm text-gray-400">No data</p>
       </div>
     );
   }
@@ -36,11 +36,11 @@ export const BalanceChart: React.FC<BalanceChartProps> = ({
   const totalProfitLoss = allTrades.reduce((sum, trade) => sum + trade.profitLoss, 0);
 
   return (
-    <div className="bg-dark-card border border-dark-border rounded-lg p-6 hover:border-blue-500 transition-colors duration-200">
-      <div className="flex justify-between items-start mb-4">
-        <h3 className="text-lg font-bold text-dark-text">Balance Chart</h3>
+    <div className="dash-card dash-card-hover p-5 sm:p-6">
+      <div className="mb-4 flex items-start justify-between">
+        <h2 className="text-lg font-bold tracking-tight text-dark-text sm:text-xl">Balance Chart</h2>
       </div>
-      <div className="flex justify-center py-2 pb-8">
+      <div className="flex justify-center py-2">
         <FinancialDonutChart 
           deposits={totalDeposits}
           withdrawals={totalWithdrawals}
@@ -49,44 +49,44 @@ export const BalanceChart: React.FC<BalanceChartProps> = ({
       </div>
       
       {/* Deposit/Withdrawal Info - Always visible */}
-      <div className="mt-4 pt-4 border-t border-dark-border space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-green-400 flex items-center gap-2">
-            <span>📥</span>
+      <div className="mt-5 space-y-2.5 border-t border-dark-border pt-4 text-sm sm:text-base">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2 text-green-400">
+            <span aria-hidden="true">📥</span>
             <span>Total Deposits:</span>
           </span>
-          <span className="text-green-400 font-bold">
+          <span className="font-bold text-green-400 tabular-nums">
             +{totalDeposits.toFixed(2)}¢
           </span>
         </div>
         
-        <div className="flex items-center justify-between">
-          <span className="text-yellow-400 flex items-center gap-2">
-            <span>📤</span>
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2 text-yellow-400">
+            <span aria-hidden="true">📤</span>
             <span>Total Withdrawals:</span>
           </span>
-          <span className="text-yellow-400 font-bold">
+          <span className="font-bold text-yellow-400 tabular-nums">
             -{totalWithdrawals.toFixed(2)}¢
           </span>
         </div>
         
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className={`flex items-center gap-2 ${totalProfitLoss >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-            <span>📊</span>
+            <span aria-hidden="true">📊</span>
             <span>Total Profit/Loss:</span>
           </span>
-          <span className={`font-bold ${totalProfitLoss >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+          <span className={`font-bold tabular-nums ${totalProfitLoss >= 0 ? 'text-green-400' : 'text-red-400'}`}>
             {totalProfitLoss >= 0 ? '+' : ''}{totalProfitLoss.toFixed(2)}¢
           </span>
         </div>
         
-        <div className="pt-2 border-t border-dark-border/50">
-          <div className="flex items-center justify-between">
-            <span className="text-blue-400 flex items-center gap-2">
-              <span>💼</span>
+        <div className="border-t border-dark-border/50 pt-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-blue-400">
+              <span aria-hidden="true">💼</span>
               <span>Net Worth:</span>
             </span>
-            <span className={`font-bold text-xl ${
+            <span className={`text-lg font-bold tabular-nums sm:text-xl ${
               (totalDeposits - totalWithdrawals + totalProfitLoss) >= 0 ? 'text-green-400' : 'text-red-400'
             }`}>
               {(totalDeposits - totalWithdrawals + totalProfitLoss) >= 0 ? '+' : ''}

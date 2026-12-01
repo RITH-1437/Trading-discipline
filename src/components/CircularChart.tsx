@@ -30,12 +30,13 @@ export const CircularChart: React.FC<CircularChartProps> = ({
   
   return (
     <div className="flex flex-col items-center justify-center">
-      <div className="relative" style={{ width: size, height: size }}>
+      <div className="relative aspect-square w-full max-w-[320px]">
         {/* Background Circle */}
         <svg
-          width={size}
-          height={size}
-          className="transform -rotate-90"
+          viewBox={`0 0 ${size} ${size}`}
+          className="h-full w-full -rotate-90 transform"
+          role="img"
+          aria-label={`Balance ${balance.toFixed(2)} cents, Profit ${profit >= 0 ? '+' : ''}${profit.toFixed(2)} cents (${profitPercent.toFixed(2)}%)`}
         >
           {/* Background track */}
           <circle

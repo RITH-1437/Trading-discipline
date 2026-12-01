@@ -127,18 +127,20 @@ function App() {
 
   if (loading || error) {
     return (
-      <div className="min-h-screen bg-dark-bg flex items-center justify-center">
-        <div className="text-center max-w-2xl px-4">
+      <main className="flex min-h-screen items-center justify-center px-4 py-10">
+        <div className="w-full max-w-2xl text-center">
           {error ? (
-            <>
-              <div className="text-6xl mb-6">⚠️</div>
-              <div className="text-2xl font-bold text-red-500 mb-4">Database Connection Error</div>
-              <div className="text-lg text-red-400 mb-6">{error}</div>
+            <div role="alert">
+              <div className="mb-5 text-5xl sm:text-6xl" aria-hidden="true">⚠️</div>
+              <h1 className="mb-3 text-xl font-bold text-red-400 sm:text-2xl">Database Connection Error</h1>
+              <div className="mb-6 text-base text-red-300/90 sm:text-lg">{error}</div>
               
-              <div className="bg-dark-card border border-red-500/30 rounded-lg p-6 text-left">
-                <div className="text-lg font-semibold text-dark-text mb-3">📋 How to Fix:</div>
-                <ol className="list-decimal list-inside space-y-2 text-gray-300">
-                  <li>Go to <a href="https://console.firebase.google.com/project/trading-discipline/database/trading-discipline-default-rtdb/rules" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">Firebase Console - Database Rules</a></li>
+              <div className="rounded-2xl border border-red-500/30 bg-dark-card p-5 text-left shadow-2xl sm:p-6">
+                <div className="mb-3 text-lg font-semibold text-dark-text">
+                  <span aria-hidden="true">📋 </span>How to Fix:
+                </div>
+                <ol className="list-decimal list-inside space-y-2 text-sm text-gray-300 sm:text-base">
+                  <li>Go to <a href="https://console.firebase.google.com/project/trading-discipline/database/trading-discipline-default-rtdb/rules" target="_blank" rel="noopener noreferrer" className="dash-focus rounded text-blue-400 underline decoration-blue-400/40 underline-offset-2 transition-colors hover:text-blue-300 hover:decoration-blue-300">Firebase Console - Database Rules</a></li>
                   <li>Make sure the rules are set to:
                     <pre className="bg-dark-bg rounded p-3 mt-2 text-sm overflow-x-auto">
 {`{
@@ -149,36 +151,43 @@ function App() {
 }`}
                     </pre>
                   </li>
-                  <li>Click the <span className="text-primary font-bold">Publish</span> button (top right)</li>
+                  <li>Click the <span className="font-bold text-blue-400">Publish</span> button (top right)</li>
                   <li>Refresh this page</li>
                 </ol>
               </div>
               
               <button 
+                type="button"
                 onClick={() => window.location.reload()} 
-                className="mt-6 px-6 py-3 bg-primary text-white rounded-lg hover:bg-primary/80 transition-colors font-medium"
+                className="dash-focus mt-6 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-blue-600 px-6 py-3 font-medium text-white transition-colors hover:bg-blue-500 active:bg-blue-700"
               >
-                🔄 Refresh Page
+                <span aria-hidden="true">🔄</span> Refresh Page
               </button>
-            </>
+            </div>
           ) : (
-            <>
-              <div className="text-4xl mb-4">⏳</div>
-              <div className="text-xl text-dark-text mb-4">Loading your trading data...</div>
-              <div className="w-64 bg-dark-border rounded-full h-2 mx-auto">
+            <div role="status" aria-live="polite">
+              <div className="mb-4 text-4xl" aria-hidden="true">⏳</div>
+              <div className="mb-4 text-lg text-dark-text sm:text-xl">Loading your trading data...</div>
+              <div
+                className="mx-auto h-2 w-56 overflow-hidden rounded-full bg-dark-border sm:w-72"
+                role="progressbar"
+                aria-valuenow={loadingProgress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
                 <div 
-                  className="bg-primary h-2 rounded-full transition-all duration-300"
+                  className="h-2 rounded-full bg-blue-500 transition-all duration-300"
                   style={{ width: `${loadingProgress}%` }}
                 ></div>
               </div>
-              <div className="text-sm text-gray-400 mt-2">{loadingProgress}%</div>
+              <div className="mt-2 text-sm text-gray-400 tabular-nums">{loadingProgress}%</div>
               {trades.length > 0 && (
-                <div className="text-sm text-primary mt-2">Loaded {trades.length} trades...</div>
+                <div className="mt-2 text-sm text-blue-400">Loaded {trades.length} trades...</div>
               )}
-            </>
+            </div>
           )}
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -186,25 +195,32 @@ function App() {
   const days = displayedTrades;
 
   return (
-    <div className="min-h-screen bg-dark-bg py-8 px-4">
-      <div className="max-w-7xl mx-auto">
+    <div className="min-h-screen px-4 py-6 sm:px-6 sm:py-10">
+      <a
+        href="#main-content"
+        className="dash-focus sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-blue-600 focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+      <div className="mx-auto max-w-7xl">
         {/* Header */}
-        <header className="mb-8 text-center">
-          <h1 className="text-4xl font-bold text-dark-text mb-2">
+        <header className="relative mb-7 text-center sm:mb-9">
+          <span className="mx-auto mb-4 block h-1 w-16 rounded-full bg-gradient-to-r from-blue-500 via-sky-400 to-emerald-400" aria-hidden="true" />
+          <h1 className="mb-2 text-3xl font-bold tracking-tight text-dark-text sm:text-4xl">
             Trading Discipline Dashboard
           </h1>
-          <p className="text-gray-400">
+          <p className="text-sm text-gray-400 sm:text-base">
             Auto-sync with MT5 • Real-time tracking
           </p>
         </header>
 
         {/* Main Grid Layout */}
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <main id="main-content" tabIndex={-1} className="space-y-5 outline-none sm:space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
             {/* Column 1: Input, Rules, Chart */}
-            <div className="lg:col-span-2 space-y-6">
+            <div className="space-y-4 sm:space-y-6 lg:col-span-2">
               {/* MT5 Status and Rules Row */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2">
                 <MT5Status 
                   tradesCount={trades.length}
                 />
@@ -226,7 +242,7 @@ function App() {
             </div>
 
             {/* Column 2: Total Summary */}
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
               <TotalSummary days={days} />
             </div>
           </div>
@@ -234,20 +250,20 @@ function App() {
           {/* Trade History - Full Width */}
           {displayedTrades.length > 0 && (
             <div className="w-full">
-              <div className="flex justify-between items-center mb-4">
-                <h2 className="text-2xl font-bold text-dark-text">
+              <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <h2 className="text-xl font-bold tracking-tight text-dark-text sm:text-2xl">
                   Trade History ({displayedTrades.length} of {trades.length})
                 </h2>
                 {!showAllTrades && trades.length > INITIAL_TRADE_LIMIT && (
                   <button
                     onClick={handleShowAllTrades}
-                    className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/80 transition-colors"
+                    className="dash-focus self-start rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 active:bg-blue-700 sm:self-auto"
                   >
                     Load All {trades.length} Trades
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 {displayedTrades.slice(0, 6).map((trade, index) => {
                   return (
                     <DailySummary 
@@ -272,7 +288,7 @@ function App() {
               onClearAll={handleClearAll}
             />
           </div>
-        </div>
+        </main>
       </div>
     </div>
   );

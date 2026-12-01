@@ -82,99 +82,98 @@ export const DailyInput: React.FC<TradeInputProps> = ({
   };
 
   return (
-    <div className="bg-dark-card border border-dark-border rounded-lg p-6">
-      <h2 className="text-xl font-bold mb-4 text-dark-text">Trade Input</h2>
+    <div className="dash-card p-5 sm:p-6">
+      <h2 className="mb-5 text-lg font-bold tracking-tight text-dark-text sm:text-xl">Trade Input</h2>
       
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="block text-sm font-medium mb-2 text-gray-400">
-            Trade #{nextTradeNumber} <span className="text-xs text-primary">({todayTradesCount} today)</span>
-          </label>
+          <p className="mb-1 text-sm font-medium text-gray-300">
+            Trade #{nextTradeNumber} <span className="text-xs text-blue-400">({todayTradesCount} today)</span>
+          </p>
         </div>
         
         <div>
-          <label className="block text-sm font-medium mb-2 text-gray-400">
+          <label htmlFor="trade-starting-balance" className="mb-2 block text-sm font-medium text-gray-300">
             Starting Balance (¢)
           </label>
           <input
+            id="trade-starting-balance"
             type="number"
             step="0.01"
             value={startingBalance}
             onChange={(e) => setStartingBalance(e.target.value)}
-            className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                     text-dark-text focus:outline-none focus:border-blue-500"
+            className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-blue-500 focus:outline-none"
             required
           />
         </div>
         
         <div>
-          <label className="block text-sm font-medium mb-2 text-gray-400">
+          <label htmlFor="trade-profit-loss" className="mb-2 block text-sm font-medium text-gray-300">
             Profit / Loss Today (¢)
           </label>
           <input
+            id="trade-profit-loss"
             type="number"
             step="0.01"
             value={profitLoss}
             onChange={(e) => setProfitLoss(e.target.value)}
             placeholder="Enter + or - amount"
-            className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                     text-dark-text focus:outline-none focus:border-blue-500"
+            className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-blue-500 focus:outline-none"
             required
           />
         </div>
         
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="block text-sm font-medium mb-2 text-green-400">
+            <label htmlFor="trade-deposit" className="mb-2 block text-sm font-medium text-green-400">
               Deposit (¢)
             </label>
             <input
+              id="trade-deposit"
               type="number"
               step="0.01"
               value={deposit}
               onChange={(e) => setDeposit(e.target.value)}
               placeholder="Optional"
-              className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                       text-dark-text focus:outline-none focus:border-green-500"
+              className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-emerald-500 focus:outline-none"
             />
           </div>
           
           <div>
-            <label className="block text-sm font-medium mb-2 text-red-400">
+            <label htmlFor="trade-withdrawal" className="mb-2 block text-sm font-medium text-red-400">
               Withdrawal (¢)
             </label>
             <input
+              id="trade-withdrawal"
               type="number"
               step="0.01"
               value={withdrawal}
               onChange={(e) => setWithdrawal(e.target.value)}
               placeholder="Optional"
-              className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                       text-dark-text focus:outline-none focus:border-red-500"
+              className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-red-500 focus:outline-none"
             />
           </div>
         </div>
         
         <div>
-          <label className="block text-sm font-medium mb-2 text-gray-400">
+          <label htmlFor="trade-note" className="mb-2 block text-sm font-medium text-gray-300">
             Note (Optional)
           </label>
           <input
+            id="trade-note"
             type="text"
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Discipline note..."
-            className="w-full px-4 py-2 bg-dark-bg border border-dark-border rounded-lg 
-                     text-dark-text focus:outline-none focus:border-blue-500"
+            className="dash-focus w-full rounded-lg border border-dark-border bg-dark-bg px-4 py-2.5 text-sm text-dark-text transition-colors placeholder:text-gray-500 hover:border-slate-500 focus:border-blue-500 focus:outline-none"
           />
         </div>
         
         <button
           type="submit"
-          className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-semibold 
-                   rounded-lg transition-colors duration-200"
+          className="dash-focus flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-blue-600 py-3 font-semibold text-white transition-all duration-200 hover:bg-blue-500 hover:shadow-lg hover:shadow-blue-900/30 active:bg-blue-700 active:shadow-none"
         >
-          ➕ Add Trade
+          <span aria-hidden="true">➕</span> Add Trade
         </button>
       </form>
     </div>

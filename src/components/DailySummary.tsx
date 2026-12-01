@@ -37,40 +37,39 @@ export const DailySummary: React.FC<DailySummaryProps> = ({
   };
 
   return (
-    <div className="bg-dark-card border border-dark-border rounded-lg p-5 hover:border-blue-500 
-                    transition-colors duration-200 min-w-[240px]">
-      <div className="flex justify-between items-start mb-3">
-        <h3 className="text-lg font-bold text-dark-text">Trade #{day.tradeNumber}</h3>
+    <div className="dash-card dash-card-hover p-5">
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <h3 className="text-lg font-bold tracking-tight text-dark-text">Trade #{day.tradeNumber}</h3>
         <span className={`text-sm font-semibold ${stats.isWin ? 'text-profit' : 'text-loss'}`}>
           {stats.isWin ? 'WIN' : 'LOSS'}
         </span>
       </div>
       
       <div className="space-y-2 text-sm">
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span className="text-gray-400">Start:</span>
-          <span className="text-dark-text font-medium">{day.startingBalance.toFixed(2)}¢</span>
+          <span className="font-medium text-dark-text tabular-nums">{day.startingBalance.toFixed(2)}¢</span>
         </div>
         
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span className="text-gray-400">P/L:</span>
-          <span className={`font-medium ${getPLColor()}`}>
+          <span className={`font-medium tabular-nums ${getPLColor()}`}>
             {formatCurrency(day.profitLoss)}
           </span>
         </div>
         
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span className="text-gray-400">Total:</span>
-          <span className="text-dark-text font-bold">{stats.totalBalance.toFixed(2)}¢</span>
+          <span className="font-bold text-dark-text tabular-nums">{stats.totalBalance.toFixed(2)}¢</span>
         </div>
         
-        <div className="flex justify-between">
+        <div className="flex justify-between gap-2">
           <span className="text-gray-400">Drawdown:</span>
-          <span className="text-dark-text">{formatPercentage(stats.drawdown)}</span>
+          <span className="text-dark-text tabular-nums">{formatPercentage(stats.drawdown)}</span>
         </div>
         
-        <div className="pt-2 mt-2 border-t border-dark-border">
-          <div className="flex justify-between items-center">
+        <div className="mt-2 border-t border-dark-border pt-2">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-gray-400">Status:</span>
             <span className={`font-bold ${getStatusColor()}`}>
               {stats.status.replace('_', ' ')}
@@ -79,8 +78,8 @@ export const DailySummary: React.FC<DailySummaryProps> = ({
         </div>
         
         {day.note && (
-          <div className="pt-2 mt-2 border-t border-dark-border">
-            <p className="text-xs text-gray-500 italic">"{day.note}"</p>
+          <div className="mt-2 border-t border-dark-border pt-2">
+            <p className="text-xs italic text-gray-400">"{day.note}"</p>
           </div>
         )}
       </div>

@@ -32,62 +32,62 @@ export const TotalSummary: React.FC<TotalSummaryProps> = ({ days }) => {
   const roi = startingBalance > 0 ? ((totalProfitLoss / startingBalance) * 100) : 0;
 
   return (
-    <div className="bg-dark-card border border-dark-border rounded-lg p-6">
-      <h2 className="text-xl font-bold text-dark-text mb-6">Total Summary</h2>
+    <div className="dash-card p-5 sm:p-6">
+      <h2 className="mb-5 text-lg font-bold tracking-tight text-dark-text sm:text-xl">Total Summary</h2>
       
-      <div className="flex flex-col gap-4">
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Total P/L</div>
-          <div className={`text-2xl font-bold ${totalProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Total P/L</div>
+          <div className={`text-xl font-bold tabular-nums sm:text-2xl ${totalProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
             {formatCurrency(totalProfitLoss)}
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Current Balance</div>
-          <div className="text-2xl font-bold text-dark-text">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Current Balance</div>
+          <div className="text-xl font-bold text-dark-text tabular-nums sm:text-2xl">
             {currentBalance.toFixed(2)}¢
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">ROI</div>
-          <div className={`text-2xl font-bold ${roi >= 0 ? 'text-profit' : 'text-loss'}`}>
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">ROI</div>
+          <div className={`text-xl font-bold tabular-nums sm:text-2xl ${roi >= 0 ? 'text-profit' : 'text-loss'}`}>
             {roi >= 0 ? '+' : ''}{roi.toFixed(2)}%
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Win Rate</div>
-          <div className="text-2xl font-bold text-dark-text">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Win Rate</div>
+          <div className="text-xl font-bold text-dark-text tabular-nums sm:text-2xl">
             {winRate.toFixed(1)}%
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Win Days</div>
-          <div className="text-2xl font-bold text-profit">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Win Days</div>
+          <div className="text-xl font-bold text-profit tabular-nums sm:text-2xl">
             {winDays}
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Loss Days</div>
-          <div className="text-2xl font-bold text-loss">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Loss Days</div>
+          <div className="text-xl font-bold text-loss tabular-nums sm:text-2xl">
             {lossDays}
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Break Even</div>
-          <div className="text-2xl font-bold text-warning">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Break Even</div>
+          <div className="text-xl font-bold text-warning tabular-nums sm:text-2xl">
             {breakEvenDays}
           </div>
         </div>
         
-        <div className="bg-dark-bg rounded-lg p-4 border border-dark-border">
-          <div className="text-gray-400 text-sm mb-1">Total Days</div>
-          <div className="text-2xl font-bold text-dark-text">
+        <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
+          <div className="mb-1 text-xs font-medium text-gray-400 sm:text-sm">Total Days</div>
+          <div className="text-xl font-bold text-dark-text tabular-nums sm:text-2xl">
             {days.length}
           </div>
         </div>

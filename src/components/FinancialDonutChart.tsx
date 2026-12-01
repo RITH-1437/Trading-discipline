@@ -49,62 +49,71 @@ export const FinancialDonutChart: React.FC<FinancialDonutChartProps> = ({
   };
   
   return (
-    <div className="relative w-40 h-40 mx-auto">
-      <svg className="w-full h-full" viewBox="0 0 240 240">
-        <defs>
-          <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%">
-            <feDropShadow dx="0" dy="1" stdDeviation="2" floodOpacity="0.2"/>
-          </filter>
-        </defs>
-        
-        {/* Pie segments */}
-        {deposits > 0 && (
-          <path
-            d={createPieSlice(0, depositAngle)}
-            fill="#4ade80"
-            stroke="#1e293b"
-            strokeWidth="1"
-            filter="url(#shadow)"
-            className="transition-all duration-500"
-          />
-        )}
-        
-        {withdrawals > 0 && (
-          <path
-            d={createPieSlice(depositAngle, depositAngle + withdrawalAngle)}
-            fill="#fbbf24"
-            stroke="#1e293b"
-            strokeWidth="1"
-            filter="url(#shadow)"
-            className="transition-all duration-500"
-          />
-        )}
-        
-        {loss < 0 && (
-          <path
-            d={createPieSlice(depositAngle + withdrawalAngle, 360)}
-            fill="#ef4444"
-            stroke="#1e293b"
-            strokeWidth="1"
-            filter="url(#shadow)"
-            className="transition-all duration-500"
-          />
-        )}
-      </svg>
+    <div className="flex flex-col items-center">
+      <div className="h-40 w-40">
+        <svg
+          className="h-full w-full"
+          viewBox="0 0 240 240"
+          role="img"
+          aria-label={`Financial breakdown: Deposits ${depositPercent.toFixed(0)}%, Withdrawals ${withdrawalPercent.toFixed(0)}%, Loss ${loss < 0 ? lossPercent.toFixed(0) : 0}%`}
+        >
+          <defs>
+            <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%">
+              <feDropShadow dx="0" dy="1" stdDeviation="2" floodOpacity="0.2"/>
+            </filter>
+          </defs>
+
+          <circle cx={centerX} cy={centerY} r={radius} fill="#1e2739" opacity="0.45" />
+          
+          {/* Pie segments */}
+          {deposits > 0 && (
+            <path
+              d={createPieSlice(0, depositAngle)}
+              fill="#4ade80"
+              stroke="#1e293b"
+              strokeWidth="1"
+              filter="url(#shadow)"
+              className="transition-all duration-500"
+            />
+          )}
+          
+          {withdrawals > 0 && (
+            <path
+              d={createPieSlice(depositAngle, depositAngle + withdrawalAngle)}
+              fill="#fbbf24"
+              stroke="#1e293b"
+              strokeWidth="1"
+              filter="url(#shadow)"
+              className="transition-all duration-500"
+            />
+          )}
+          
+          {loss < 0 && (
+            <path
+              d={createPieSlice(depositAngle + withdrawalAngle, 360)}
+              fill="#ef4444"
+              stroke="#1e293b"
+              strokeWidth="1"
+              filter="url(#shadow)"
+              className="transition-all duration-500"
+            />
+          )}
+        </svg>
+      </div>
       
       {/* Legend */}
-      <div className="absolute -bottom-8 left-0 right-0 flex justify-center gap-4 text-[9px]">
-        <div className="flex items-center gap-1">
-          <div className="w-2 h-2 rounded-full bg-green-400"></div>
-          <span className="text-gray-400 font-medium">Deposits</span>
+      <div className="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-xs">
+        <div className="flex items-center gap-1.5">
+          <div className="h-2.5 w-2.5 rounded-full bg-green-400" aria-hidden="true"></div>
+          <span className="font-medium text-gray-300">Deposits</span>
         </div>
-        <div className="flex items-center gap-1">
-          <div className="w-2 h-2 rounded-full bg-yellow-400"></div>
-          <span className="text-gray-400 font-medium">Withdrawals</span>
+        <div className="flex items-center gap-1.5">
+          <div className="h-2.5 w-2.5 rounded-full bg-yellow-400" aria-hidden="true"></div>
+          <span className="font-medium text-gray-300">Withdrawals</span>
         </div>
-        <div className="flex items-center gap-1">
-          <div className="w-2 h-2 rounded-full bg-red-400"></div>
-          <span className="text-gray-400 font-medium">Loss</span>
+        <div className="flex items-center gap-1.5">
+          <div className="h-2.5 w-2.5 rounded-full bg-red-400" aria-hidden="true"></div>
+          <span className="font-medium text-gray-300">Loss</span>
         </div>
       </div>
     </div>
