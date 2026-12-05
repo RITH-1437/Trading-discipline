@@ -43,7 +43,7 @@ npm run deploy   # Build and publish dist/ to gh-pages branch
 3. Install Python dependencies and run the connector:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-mt5.txt
 python mt5_connector.py
 ```
 

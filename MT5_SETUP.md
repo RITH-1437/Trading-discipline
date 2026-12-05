@@ -13,7 +13,7 @@
 Open a terminal in the project folder and run:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-mt5.txt
 ```
 
 This will install:

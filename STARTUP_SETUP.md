@@ -43,7 +43,7 @@
 ✅ MetaTrader 5 must start automatically (add MT5 to startup)
 ✅ Algo Trading must be enabled in MT5 (Tools → Options → Expert Advisors)
 ✅ Python must be installed and in PATH
-✅ All dependencies installed (`pip install -r requirements.txt`)
+✅ All dependencies installed (`pip install -r requirements-mt5.txt`)
 
 ---
 
