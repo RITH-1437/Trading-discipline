@@ -9,7 +9,8 @@ import {
   subscribeDepositWithdrawal
 } from './storage';
 import { 
-  getTodayTrades
+  getTodayTrades,
+  determineTradingStatus
 } from './utils';
 import { MT5Status } from './components/MT5Status';
 import { DailySummary } from './components/DailySummary';
@@ -17,6 +18,7 @@ import { DisciplineStatus } from './components/DisciplineStatus';
 import { HistoryTable } from './components/HistoryTable';
 import { TotalSummary } from './components/TotalSummary';
 import { BalanceChart } from './components/BalanceChart';
+import { FlowDiagram } from './components/FlowDiagram';
 
 /**
  * Main App Component
@@ -118,6 +120,20 @@ function App() {
 
   // Calculate today's trades for discipline status
   const todayTrades = getTodayTrades(trades);
+  const todayProfitLoss = todayTrades.reduce((sum, trade) => sum + trade.profitLoss, 0);
+  const todayStartBalance =
+    todayTrades.length > 0
+      ? todayTrades[0].startingBalance
+      : trades.length > 0
+      ? trades[0].startingBalance
+      : 1008.66;
+  const currentStatus =
+    todayTrades.length > 0
+      ? determineTradingStatus(todayProfitLoss, todayStartBalance, rules)
+      : 'CONTINUE';
+  const profitTargetAmount = (todayStartBalance * rules.dailyProfitTargetPercent) / 100;
+  const maxLossAmount = (todayStartBalance * rules.maxDailyLossPercent) / 100;
+  const netWorth = depositWithdrawalTotals.totalDeposits - depositWithdrawalTotals.totalWithdrawals + trades.reduce((sum, t) => sum + t.profitLoss, 0);
 
   // Handle show all trades
   const handleShowAllTrades = () => {
@@ -204,18 +220,59 @@ function App() {
       </a>
       <div className="mx-auto max-w-7xl">
         {/* Header */}
-        <header className="relative mb-7 text-center sm:mb-9">
-          <span className="mx-auto mb-4 block h-1 w-16 rounded-full bg-gradient-to-r from-blue-500 via-sky-400 to-emerald-400" aria-hidden="true" />
-          <h1 className="mb-2 text-3xl font-bold tracking-tight text-dark-text sm:text-4xl">
-            Trading Discipline Dashboard
-          </h1>
-          <p className="text-sm text-gray-400 sm:text-base">
-            Auto-sync with MT5 • Real-time tracking
-          </p>
+        <header className="relative mb-7 sm:mb-9">
+          <div className="mx-auto max-w-3xl text-center">
+            <span className="mx-auto mb-4 block h-1 w-16 rounded-full bg-gradient-to-r from-blue-500 via-sky-400 to-emerald-400" aria-hidden="true" />
+            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-blue-400/80">MT5 Auto-Sync • Firebase Live</p>
+            <h1 className="mb-3 text-3xl font-bold tracking-tight text-dark-text sm:text-4xl">
+              Trading Discipline Dashboard
+            </h1>
+            <p className="mx-auto max-w-2xl text-sm text-gray-400 sm:text-base">
+              Track every trade, protect your daily limits, and stay consistent. Your plan decides when to stop — not your emotions.
+            </p>
+          </div>
+
+          {/* Quick stats strip */}
+          <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="dash-card p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Today's P/L</p>
+              <p className={`mt-1 text-xl font-bold tabular-nums ${todayProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
+                {todayProfitLoss >= 0 ? '+' : ''}{todayProfitLoss.toFixed(2)}$
+              </p>
+              <p className="mt-1 text-xs text-gray-500">{todayTrades.length} trade{todayTrades.length === 1 ? '' : 's'} today</p>
+            </div>
+            <div className="dash-card p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Discipline Status</p>
+              <p className={`mt-1 text-lg font-bold ${currentStatus === 'CONTINUE' ? 'text-warning' : currentStatus === 'TARGET_HIT' ? 'text-profit' : 'text-loss'}`}>
+                {currentStatus === 'CONTINUE' ? 'CONTINUE' : currentStatus === 'TARGET_HIT' ? 'TARGET HIT' : 'MAX LOSS'}
+              </p>
+              <p className="mt-1 text-xs text-gray-500">Daily rule check</p>
+            </div>
+            <div className="dash-card p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Net Worth</p>
+              <p className={`mt-1 text-xl font-bold tabular-nums ${netWorth >= 0 ? 'text-profit' : 'text-loss'}`}>
+                {netWorth >= 0 ? '+' : ''}{netWorth.toFixed(2)}$
+              </p>
+              <p className="mt-1 text-xs text-gray-500">Deposits - withdrawals + P/L</p>
+            </div>
+            <div className="dash-card p-4">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Total Trades</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-dark-text">{trades.length}</p>
+              <p className="mt-1 text-xs text-gray-500">Synced from MT5</p>
+            </div>
+          </div>
         </header>
 
         {/* Main Grid Layout */}
         <main id="main-content" tabIndex={-1} className="space-y-5 outline-none sm:space-y-6">
+          {/* Flow & decision diagram */}
+          <FlowDiagram
+            currentStatus={currentStatus}
+            todayPnL={todayProfitLoss}
+            profitTargetAmount={profitTargetAmount}
+            maxLossAmount={maxLossAmount}
+          />
+
           <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
             {/* Column 1: Input, Rules, Chart */}
             <div className="space-y-4 sm:space-y-6 lg:col-span-2">
