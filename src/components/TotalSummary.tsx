@@ -16,9 +16,16 @@ export const TotalSummary: React.FC<TotalSummaryProps> = ({ days }) => {
   const lossDays = days.filter((day) => day.profitLoss < 0).length;
   const breakEvenDays = days.filter((day) => day.profitLoss === 0).length;
   const winRate = days.length > 0 ? (winDays / days.length) * 100 : 0;
-  const startingBalance = days.length > 0 ? days[days.length - 1].startingBalance : 0;
-  const currentBalance = startingBalance + totalProfitLoss;
-  const roi = startingBalance > 0 ? (totalProfitLoss / startingBalance) * 100 : 0;
+
+  // `days` is most-recent-first. Last known balance = most recent trade's ending balance.
+  const lastTrade = days.length > 0 ? days[0] : null;
+  const currentBalance = lastTrade
+    ? lastTrade.startingBalance + lastTrade.profitLoss + (lastTrade.deposit || 0) - (lastTrade.withdrawal || 0)
+    : 0;
+  // ROI based on first known (oldest) starting balance when available.
+  const oldestTrade = days.length > 0 ? days[days.length - 1] : null;
+  const baseBalance = oldestTrade?.startingBalance ?? 0;
+  const roi = baseBalance > 0 ? (totalProfitLoss / baseBalance) * 100 : 0;
 
   return (
     <div className="dash-card p-5 sm:p-6">
@@ -36,7 +43,7 @@ export const TotalSummary: React.FC<TotalSummaryProps> = ({ days }) => {
         </div>
 
         <div className="rounded-lg border border-dark-border bg-dark-bg p-4">
-          <div className="mb-1 text-xs font-medium text-gray-400">Current Balance</div>
+          <div className="mb-1 text-xs font-medium text-gray-400">Last Balance</div>
           <div className="text-xl font-bold text-dark-text tabular-nums">{currentBalance.toFixed(2)}$</div>
         </div>
 
