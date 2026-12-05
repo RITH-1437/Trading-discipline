@@ -169,16 +169,14 @@ export const calculateTradeStats = (
 
 /**
  * Get starting balance for new trade
- * Uses the ending balance of the last trade, or resets at midnight
+ * Uses the ending balance of the last trade. Returns 0 when there is no data.
  */
 export const getStartingBalanceForNewTrade = (trades: TradingTrade[]): number => {
   if (trades.length === 0) {
-    return 1008.66; // Default starting balance
+    return 0;
   }
-  
-  const lastBalance = calculateTotalBalance(trades, trades.length - 1);
-  
-  return lastBalance;
+
+  return calculateTotalBalance(trades, trades.length - 1);
 };
 
 /**

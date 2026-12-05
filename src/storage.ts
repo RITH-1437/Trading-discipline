@@ -66,7 +66,7 @@ export const subscribeTradingTrades = (
     }
   }, (error: any) => {
     console.error('Error loading trades:', error);
-    
+
     // Handle permission denied error
     if (error.code === 'PERMISSION_DENIED') {
       const permissionError = new Error('Permission denied. Please publish Firebase Realtime Database rules.');
@@ -74,7 +74,7 @@ export const subscribeTradingTrades = (
     } else {
       if (onError) onError(new Error(error.message || 'Failed to load trades'));
     }
-    callback([]);
+    // Keep last known value on connection/read errors.
   });
   
   return unsubscribe;
@@ -204,7 +204,7 @@ export const subscribeDepositWithdrawal = (
     }
   }, (error) => {
     console.error('Error subscribing to deposit/withdrawal:', error);
-    callback({ totalDeposits: 0, totalWithdrawals: 0 });
+    // Keep last known totals on connection/read errors.
   });
   
   return unsubscribe;

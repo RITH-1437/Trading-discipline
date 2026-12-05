@@ -40,7 +40,7 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
       : 'rgba(245,158,11,0.12)';
 
   return (
-    <div className="dash-card p-5 sm:p-6">
+    <div>
       <div className="mb-5 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-blue-400/80">System overview</p>

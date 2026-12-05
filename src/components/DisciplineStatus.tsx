@@ -26,7 +26,10 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
   
   // Calculate today's total P/L
   const todayProfitLoss = todayTrades.reduce((sum, trade) => sum + trade.profitLoss, 0);
-  const todayStartBalance = todayTrades.length > 0 ? todayTrades[0].startingBalance : (latestDay?.startingBalance || 1008.66);
+  const todayStartBalance =
+    todayTrades.length > 0
+      ? todayTrades[0].startingBalance
+      : (latestDay?.startingBalance ?? 0);
   
   const currentStatus: TradingStatus = todayTrades.length > 0
     ? determineTradingStatus(todayProfitLoss, todayStartBalance, rules)

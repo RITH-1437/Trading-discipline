@@ -11,86 +11,54 @@ interface BalanceChartProps {
 
 /**
  * BalanceChart Component
- * Displays balance and profit as a circular progress chart
+ * Displays balance/profit breakdown. Shows zeros when there is no data.
  */
-export const BalanceChart: React.FC<BalanceChartProps> = ({ 
-  latestDay, 
+export const BalanceChart: React.FC<BalanceChartProps> = ({
   allTrades = [],
-  totalDeposits = 0, 
-  totalWithdrawals = 0 
+  totalDeposits = 0,
+  totalWithdrawals = 0
 }) => {
-  console.log('BalanceChart props:', { totalDeposits, totalWithdrawals, tradesCount: allTrades.length });
-  
-  if (!latestDay) {
-    return (
-      <div className="dash-card p-5 sm:p-6">
-        <div className="mb-3 flex items-start justify-between">
-          <h2 className="text-lg font-bold tracking-tight text-dark-text sm:text-xl">Balance Chart</h2>
-        </div>
-        <p className="py-4 text-center text-sm text-gray-400">No data</p>
-      </div>
-    );
-  }
-
-  // Calculate total profit/loss from all trades
   const totalProfitLoss = allTrades.reduce((sum, trade) => sum + trade.profitLoss, 0);
+  const netWorth = totalDeposits - totalWithdrawals + totalProfitLoss;
+  const hasData = allTrades.length > 0 || totalDeposits > 0 || totalWithdrawals > 0;
 
   return (
     <div className="dash-card dash-card-hover p-5 sm:p-6">
       <div className="mb-4 flex items-start justify-between">
-        <h2 className="text-lg font-bold tracking-tight text-dark-text sm:text-xl">Balance Chart</h2>
+        <div>
+          <h2 className="text-lg font-bold tracking-tight text-dark-text sm:text-xl">Balance Breakdown</h2>
+          <p className="mt-1 text-sm text-gray-400">{hasData ? 'Based on synced account activity.' : 'No data yet — values will appear after sync.'}</p>
+        </div>
       </div>
+
       <div className="flex justify-center py-2">
-        <FinancialDonutChart 
+        <FinancialDonutChart
           deposits={totalDeposits}
           withdrawals={totalWithdrawals}
           loss={totalProfitLoss}
         />
       </div>
-      
-      {/* Deposit/Withdrawal Info - Always visible */}
+
       <div className="mt-5 space-y-2.5 border-t border-dark-border pt-4 text-sm sm:text-base">
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-2 text-green-400">
-            <span aria-hidden="true">📥</span>
-            <span>Total Deposits:</span>
-          </span>
-          <span className="font-bold text-green-400 tabular-nums">
-            +{totalDeposits.toFixed(2)}¢
-          </span>
+          <span className="text-gray-400">Total Deposits</span>
+          <span className="font-semibold text-green-400 tabular-nums">+{totalDeposits.toFixed(2)}$</span>
         </div>
-        
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-2 text-yellow-400">
-            <span aria-hidden="true">📤</span>
-            <span>Total Withdrawals:</span>
-          </span>
-          <span className="font-bold text-yellow-400 tabular-nums">
-            -{totalWithdrawals.toFixed(2)}¢
-          </span>
+          <span className="text-gray-400">Total Withdrawals</span>
+          <span className="font-semibold text-yellow-400 tabular-nums">-{totalWithdrawals.toFixed(2)}$</span>
         </div>
-        
         <div className="flex items-center justify-between gap-2">
-          <span className={`flex items-center gap-2 ${totalProfitLoss >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-            <span aria-hidden="true">📊</span>
-            <span>Total Profit/Loss:</span>
-          </span>
-          <span className={`font-bold tabular-nums ${totalProfitLoss >= 0 ? 'text-green-400' : 'text-red-400'}`}>
-            {totalProfitLoss >= 0 ? '+' : ''}{totalProfitLoss.toFixed(2)}¢
+          <span className="text-gray-400">Total Profit/Loss</span>
+          <span className={`font-semibold tabular-nums ${totalProfitLoss >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+            {totalProfitLoss >= 0 ? '+' : ''}{totalProfitLoss.toFixed(2)}$
           </span>
         </div>
-        
         <div className="border-t border-dark-border/50 pt-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2 text-blue-400">
-              <span aria-hidden="true">💼</span>
-              <span>Net Worth:</span>
-            </span>
-            <span className={`text-lg font-bold tabular-nums sm:text-xl ${
-              (totalDeposits - totalWithdrawals + totalProfitLoss) >= 0 ? 'text-green-400' : 'text-red-400'
-            }`}>
-              {(totalDeposits - totalWithdrawals + totalProfitLoss) >= 0 ? '+' : ''}
-              {(totalDeposits - totalWithdrawals + totalProfitLoss).toFixed(2)}¢
+            <span className="font-medium text-gray-300">Net Worth</span>
+            <span className={`text-lg font-bold tabular-nums sm:text-xl ${netWorth >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+              {netWorth >= 0 ? '+' : ''}{netWorth.toFixed(2)}$
             </span>
           </div>
         </div>
