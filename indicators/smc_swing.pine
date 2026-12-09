@@ -14,10 +14,10 @@
 //   6. TP1 = the high/low the impulse made (internal liquidity). The setup only arms when TP1 offers
 //      at least Min R:R. TP2 = the nearest untaken swing liquidity beyond TP1 (R-multiple fallback).
 //
-// Link with Fast Scalp GOLD v2.1 (both directions, no settings link needed):
+// Link with Fast Scalp × SMC v2 (smc_scalp_confluence.pine) — both directions, no settings link needed:
 //   • Entry "LTF confirm (Fast Scalp)": after price taps the OB, wait for the Fast Scalp trigger
 //     (liquidity sweep → market structure shift with FVG) on a lower timeframe, then enter.
-//   • Fast Scalp runs this same structure / OB engine as context and grades its setups
+//   • Fast Scalp × SMC runs this same structure / OB engine as context and grades its setups
 //     A+ (inside an active SMC Swing OB) / A (with SMC Swing trend) / B (against it).
 //@version=5
 indicator("SMC Swing v6.1", overlay=true, max_lines_count=200, max_boxes_count=200, max_labels_count=200, max_bars_back=500)
@@ -53,7 +53,7 @@ expiry     = input.int(30, "Setup Expiry (bars)", minval=3, group=grp_r)
 
 grp_l      = "🔗 Fast Scalp Link"
 ltfIn      = input.timeframe("", "Confirmation Timeframe", group=grp_l, tooltip="Lower timeframe the Fast Scalp trigger runs on. Empty = auto (M15 chart → 1m, H1 → 5m, H4 → 15m, D → 1h). Must be lower than the chart.")
-scalpLen   = input.int(3, "Fast Scalp Swing Length", minval=2, maxval=10, group=grp_l, tooltip="Keep equal to Swing Length in Fast Scalp.")
+scalpLen   = input.int(3, "Fast Scalp Swing Length", minval=2, maxval=10, group=grp_l, tooltip="Keep equal to Scalp Swing Length in Fast Scalp × SMC.")
 
 grp_v      = "👁️ Display"
 showDash   = input.bool(true, "Dashboard", group=grp_v)
@@ -79,7 +79,7 @@ inKZ = not na(time(timeframe.period, londonSess)) or not na(time(timeframe.perio
 kzOK = not useKZ or inKZ
 
 // ═════════════════════════════════════════════════════════════════════════════
-// FAST SCALP TRIGGER on the lower timeframe (same rules as Fast Scalp GOLD v2.1):
+// FAST SCALP TRIGGER on the lower timeframe (same rules as Fast Scalp × SMC v2):
 // a liquidity sweep, then a close through the last swing on the other side, with an FVG.
 // Returns 1 (bullish shift), -1 (bearish shift) or 0 for each lower-timeframe bar.
 // ═════════════════════════════════════════════════════════════════════════════

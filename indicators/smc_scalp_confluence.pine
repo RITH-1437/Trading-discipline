@@ -1,24 +1,6 @@
-// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0
-// SMC × Scalp Confluence v1 — SMC Swing context + Fast Scalp trigger, one clear trade plan
-//
-// Signals only when BOTH engines agree:
-//   • SMC Swing v6.1 engine (on the "SMC Swing Timeframe"): structure trend + the active order block
-//     (BOS/CHOCH on close, the leg must leave an FVG, OB = origin candle in discount/premium).
-//   • Fast Scalp v2.1 engine (on this chart): liquidity sweep → market structure shift → FVG retrace.
-//   Grade  A+ = scalp sweep → entry sits inside the active SMC Swing OB, same direction
-//          A  = scalp setup with the SMC Swing trend
-//          B  = against it (never best; only if you allow it)
-//
-// Every signal is drawn as a full plan:
-//   ⏳ pending  — dashed ENTRY (limit) / SL / TP1 / TP2 / TP3 with prices and R, as soon as it arms
-//   ▶ filled   — solid lines + an entry label listing every level
-//   SL  = beyond the sweep wick (structural) + buffer, with ATR / price floor; too-wide → skipped
-//   TP1 = scalp displacement extreme (internal liquidity, ≥ Min R:R)
-//   TP2 = next untaken swing liquidity on this chart (R fallback)
-//   TP3 = SMC Swing liquidity: the context swing high / low (R fallback)
-//   Management: close 40% at TP1 → SL to entry, 30% at TP2 → SL to TP1, rest at TP3.
+
 //@version=5
-indicator("SMC × Scalp Confluence v1", shorttitle="SMC×Scalp", overlay=true, max_lines_count=300, max_boxes_count=200, max_labels_count=300, max_bars_back=500)
+indicator("Fast Scalp × SMC v2", shorttitle="Scalp×SMC", overlay=true, max_lines_count=300, max_boxes_count=200, max_labels_count=300, max_bars_back=500)
 
 // ═════════════════════════════════════════════════════════════════════════════
 // INPUTS
@@ -27,10 +9,10 @@ indicator("SMC × Scalp Confluence v1", shorttitle="SMC×Scalp", overlay=true, m
 grp_ctx    = "🏛️ SMC Swing (context)"
 ctxTF      = input.timeframe("15", "SMC Swing Timeframe", group=grp_ctx, tooltip="The timeframe you run SMC Swing on. Should be higher than this chart (chart M1/M5 → 15, chart M15 → 60).")
 ctxLen     = input.int(5, "SMC Swing Length", minval=2, maxval=20, group=grp_ctx, tooltip="Keep equal to Swing Length in SMC Swing.")
-minGrade   = input.string("A+ — inside SMC Swing OB", "Minimum Grade", options=["A+ — inside SMC Swing OB", "A  — with SMC Swing trend", "B  — any"], group=grp_ctx, tooltip="A+ = both indicators agree on the same zone (best, fewer signals). A = scalp with the swing trend (more signals).")
+minGrade   = input.string("A+ — inside SMC Swing OB", "Minimum Grade", options=["A+ — inside SMC Swing OB", "A  — with SMC Swing trend", "B  — any (pure Fast Scalp)"], group=grp_ctx, tooltip="A+ = Fast Scalp and SMC Swing agree on the same zone (best, fewer signals). A = scalp with the swing trend (more signals). B = every Fast Scalp setup; the grade is still shown.")
 
 grp_sc     = "⚡ Fast Scalp (trigger)"
-swingLen   = input.int(3, "Scalp Swing Length", minval=2, maxval=10, group=grp_sc, tooltip="Keep equal to Swing Length in Fast Scalp.")
+swingLen   = input.int(3, "Scalp Swing Length", minval=2, maxval=10, group=grp_sc, tooltip="Keep equal to Fast Scalp Swing Length in SMC Swing (its LTF confirm uses the same trigger).")
 reqSweep   = input.bool(true, "Require Liquidity Sweep before the shift", group=grp_sc)
 minFvgAtr  = input.float(0.1, "Min FVG Size (ATR)", minval=0.0, step=0.05, group=grp_sc)
 reqDisc    = input.bool(true, "Entry must be in Discount / Premium", group=grp_sc)
@@ -52,6 +34,10 @@ maxSlPts   = input.float(10.0, "Max SL Distance (price, 0 = off)", minval=0.0, s
 expiry     = input.int(15, "Setup Expiry (bars)", minval=3, group=grp_r)
 
 grp_f      = "🧭 Filters"
+lockGold   = input.bool(true, "Gold Only (XAUUSD / GOLD / GC / MGC)", group=grp_f, tooltip="When on, no setups are produced on non-gold symbols. The default SL floor / cap are in gold dollars.")
+useHTF     = input.bool(false, "Extra HTF EMA Filter", group=grp_f, tooltip="On top of the SMC Swing trend: only buy when the last closed HTF bar is above its EMA, only sell below (no repaint).")
+htfTf      = input.timeframe("60", "HTF Timeframe", group=grp_f)
+htfLen     = input.int(50, "HTF EMA Length", minval=5, group=grp_f)
 useSess    = input.bool(true, "Only trade London + NY hours", group=grp_f, tooltip="Times are UTC.")
 sessStr    = input.session("0700-2000", "Active Session (UTC)", group=grp_f)
 coolBars   = input.int(5, "Cooldown Bars After a Loss", minval=0, group=grp_f, tooltip="After 2 losses in a row the cooldown is 4x longer.")
@@ -81,6 +67,10 @@ EXT          = 10   // bars the live plan extends past the last bar
 
 atrVal = ta.atr(14)
 sessOK = not useSess or not na(time(timeframe.period, sessStr, "UTC"))
+isGold = str.contains(syminfo.ticker, "XAU") or str.contains(syminfo.ticker, "GOLD") or syminfo.root == "GC" or syminfo.root == "MGC"
+goldOK = not lockGold or isGold
+[hC, hE] = request.security(syminfo.tickerid, htfTf, [close[1], ta.ema(close, htfLen)[1]], lookahead=barmerge.lookahead_on)
+htfOK(int d) => not useHTF or (d == 1 ? hC > hE : hC < hE)
 fmt(p) => str.tostring(p, format.mintick)
 fR(x)  => (x >= 0 ? "+" : "") + str.tostring(x, "#.##") + "R"
 
@@ -447,12 +437,12 @@ if setDir != 0 and dirPos == 0
 
     hitEntry = d == 1 ? low <= setEntry : high >= setEntry
     if hitEntry
-        if setArmed and gradeOK and sessOK and coolOK
+        if setArmed and gradeOK and htfOK(d) and goldOK and sessOK and coolOK
             fillPx := d == 1 ? math.min(setEntry, open) : math.max(setEntry, open)   // gap → fill at open
             doFill := d * (fillPx - setSL) > 0
         doCancel := not doFill   // FVG tagged without a valid entry → setup used up
 
-    if not doFill and not doCancel and (bar_index - setBar > expiry or not gradeOK)
+    if not doFill and not doCancel and (bar_index - setBar > expiry or not gradeOK or not htfOK(d))
         doCancel := true
 
     if not doFill and not doCancel
@@ -595,7 +585,7 @@ if brkDir != 0 and dirPos == 0
     sweepBar = d == 1 ? bullSweepBar : bearSweepBar
     sweptOK  = not reqSweep or (not na(sweepBar) and sweepBar >= swingBar)
 
-    if sessOK and coolOK and sweptOK and (minG == 1 or swTrend == d)
+    if goldOK and sessOK and coolOK and sweptOK and htfOK(d) and (minG == 1 or swTrend == d)
         n = math.min(bar_index - swingBar, 200)
         // Leg origin (the sweep wick)
         float o0   = d == 1 ? low : high
@@ -680,10 +670,10 @@ if dirPos != 0
 // ALERTS / DATA WINDOW
 // ═════════════════════════════════════════════════════════════════════════════
 
-alertcondition(evArmedL, "BUY plan armed",  "⏳ SMC×Scalp BUY limit armed")
-alertcondition(evArmedS, "SELL plan armed", "⏳ SMC×Scalp SELL limit armed")
-alertcondition(evFillL,  "BUY entry",       "▶ SMC×Scalp BUY entry")
-alertcondition(evFillS,  "SELL entry",      "▶ SMC×Scalp SELL entry")
+alertcondition(evArmedL, "BUY plan armed",  "⏳ Scalp×SMC BUY limit armed")
+alertcondition(evArmedS, "SELL plan armed", "⏳ Scalp×SMC SELL limit armed")
+alertcondition(evFillL,  "BUY entry",       "▶ Scalp×SMC BUY entry")
+alertcondition(evFillS,  "SELL entry",      "▶ Scalp×SMC SELL entry")
 
 plot(dirPos, "Position", display=display.data_window)
 
@@ -691,19 +681,24 @@ plot(dirPos, "Position", display=display.data_window)
 // DASHBOARD
 // ═════════════════════════════════════════════════════════════════════════════
 
-var table dash = table.new(position.bottom_right, 2, 9, bgcolor=cPanel, border_width=1, border_color=color.new(cMute, 70), frame_width=1, frame_color=color.new(cGold, 40))
+var table dash = table.new(position.bottom_right, 2, 10, bgcolor=cPanel, border_width=1, border_color=color.new(cMute, 70), frame_width=1, frame_color=color.new(cGold, 40))
 
 f_row(r, k, v, vc) =>
     table.cell(dash, 0, r, k, text_color=cMute, text_size=size.small, text_halign=text.align_left)
     table.cell(dash, 1, r, v, text_color=vc, text_size=size.small, text_halign=text.align_right)
 
 if showDash and barstate.islast
-    table.clear(dash, 0, 0, 1, 8)
+    table.clear(dash, 0, 0, 1, 9)
+    int r = 0
 
     ctxTxt = (swTrend == 1 ? "BULL ▲" : swTrend == -1 ? "BEAR ▼" : "—") + (swDir != 0 ? "  · OB " + fmt(swBot) + "–" + fmt(swTop) : "")
-    f_row(0, "SMC Swing", ctxTxt, swDir != 0 ? cGold : swTrend == 1 ? cBull : swTrend == -1 ? cBear : cMute)
+    f_row(r, "SMC Swing", ctxTxt, swDir != 0 ? cGold : swTrend == 1 ? cBull : swTrend == -1 ? cBear : cMute)
+    r += 1
+    if useHTF
+        f_row(r, "HTF EMA", hC > hE ? "BULL ▲" : hC < hE ? "BEAR ▼" : "—", hC > hE ? cBull : cBear)
+        r += 1
 
-    string statTxt = not sessOK ? "Off-hours" : not coolOK ? "Cooldown (" + str.tostring(lossStreak) + " losses)" : "Waiting for confluence"
+    string statTxt = not goldOK ? "Not gold — off" : not sessOK ? "Off-hours" : not coolOK ? "Cooldown (" + str.tostring(lossStreak) + " losses)" : minG == 1 ? "Waiting for setup" : "Waiting for confluence"
     color  statCol = not coolOK ? cGold : cMute
     bool   showPlan = false
     int    pd = 0
@@ -733,18 +728,21 @@ if showDash and barstate.islast
         q1 := p1
         q2 := p2
         q3 := p3
-    f_row(1, "Status", statTxt, statCol)
+    f_row(r, "Status", statTxt, statCol)
+    r += 1
 
     decided = wins + losses
     winRate = decided > 0 ? wins * 100.0 / decided : 0.0
-    f_row(2, "Win rate", decided > 0 ? str.tostring(winRate, "#") + "%  (" + str.tostring(wins) + "W " + str.tostring(losses) + "L " + str.tostring(scratches) + "BE)" : "—", decided == 0 ? cMute : winRate >= 50 ? cBull : cBear)
+    f_row(r, "Win rate", decided > 0 ? str.tostring(winRate, "#") + "%  (" + str.tostring(wins) + "W " + str.tostring(losses) + "L " + str.tostring(scratches) + "BE)" : "—", decided == 0 ? cMute : winRate >= 50 ? cBull : cBear)
+    r += 1
     pf = grossLoss > 0 ? grossWin / grossLoss : na
-    f_row(3, "Net", fR(netR) + (na(pf) ? "" : "  ·  PF " + str.tostring(pf, "#.##")), netR >= 0 ? cBull : cBear)
+    f_row(r, "Net", fR(netR) + (na(pf) ? "" : "  ·  PF " + str.tostring(pf, "#.##")), netR >= 0 ? cBull : cBear)
+    r += 1
 
     if showPlan
         rk = dirPos != 0 ? riskDist : math.abs(pe - ps)
-        f_row(4, "Entry", fmt(pe), cEntry)
-        f_row(5, "SL",  fmt(ps), cBear)
-        f_row(6, "TP1", fmt(q1) + "  (" + str.tostring(math.abs(q1 - pe) / rk, "#.#") + "R)" + (dirPos != 0 and stage >= 1 ? " ✓" : ""), cTP)
-        f_row(7, "TP2", fmt(q2) + "  (" + str.tostring(math.abs(q2 - pe) / rk, "#.#") + "R)" + (dirPos != 0 and stage >= 2 ? " ✓" : ""), cTP)
-        f_row(8, "TP3", fmt(q3) + "  (" + str.tostring(math.abs(q3 - pe) / rk, "#.#") + "R)", cTP)
+        f_row(r,     "Entry", fmt(pe), cEntry)
+        f_row(r + 1, "SL",  fmt(ps), cBear)
+        f_row(r + 2, "TP1", fmt(q1) + "  (" + str.tostring(math.abs(q1 - pe) / rk, "#.#") + "R)" + (dirPos != 0 and stage >= 1 ? " ✓" : ""), cTP)
+        f_row(r + 3, "TP2", fmt(q2) + "  (" + str.tostring(math.abs(q2 - pe) / rk, "#.#") + "R)" + (dirPos != 0 and stage >= 2 ? " ✓" : ""), cTP)
+        f_row(r + 4, "TP3", fmt(q3) + "  (" + str.tostring(math.abs(q3 - pe) / rk, "#.#") + "R)", cTP)
