@@ -13,8 +13,14 @@
 //      stop would be too wide are skipped, never squeezed.
 //   6. TP1 = the high/low the impulse made (internal liquidity). The setup only arms when TP1 offers
 //      at least Min R:R. TP2 = the nearest untaken swing liquidity beyond TP1 (R-multiple fallback).
+//
+// Link with Fast Scalp GOLD v2.1 (both directions, no settings link needed):
+//   • Entry "LTF confirm (Fast Scalp)": after price taps the OB, wait for the Fast Scalp trigger
+//     (liquidity sweep → market structure shift with FVG) on a lower timeframe, then enter.
+//   • Fast Scalp runs this same structure / OB engine as context and grades its setups
+//     A+ (inside an active SMC Swing OB) / A (with SMC Swing trend) / B (against it).
 //@version=5
-indicator("SMC Swing v6", overlay=true, max_lines_count=200, max_boxes_count=200, max_labels_count=200, max_bars_back=500)
+indicator("SMC Swing v6.1", overlay=true, max_lines_count=200, max_boxes_count=200, max_labels_count=200, max_bars_back=500)
 
 // ═════════════════════════════════════════════════════════════════════════════
 // INPUTS
@@ -35,7 +41,7 @@ londonSess = input.session("0200-0500", "London Killzone", group=grp_f)
 nySess     = input.session("0730-1000", "NY Killzone", group=grp_f)
 
 grp_r      = "🎯 Entry / SL / TP"
-entryMode  = input.string("Limit @ OB edge", "Entry Type", options=["Limit @ OB edge", "Limit @ OB 50%", "Confirmation close"], group=grp_r, tooltip="OB edge: most fills. OB 50%: better R:R, fewer fills. Confirmation: enter on the close of a rejection candle inside the zone.")
+entryMode  = input.string("LTF confirm (Fast Scalp)", "Entry Type", options=["LTF confirm (Fast Scalp)", "Limit @ OB edge", "Limit @ OB 50%", "Confirmation close"], group=grp_r, tooltip="LTF confirm: after the OB is tapped, enter only when the Fast Scalp trigger (sweep → structure shift with FVG) fires on the lower timeframe — fewest stop-outs. OB edge: most fills. OB 50%: better R:R, fewer fills. Confirmation close: enter on a rejection candle inside the zone.")
 minRR      = input.float(1.5, "Min R:R to TP1", minval=0.5, step=0.1, group=grp_r, tooltip="A setup arms only when the first liquidity target pays at least this much.")
 tp2R       = input.float(3.0, "TP2 Fallback (R)", minval=1.0, step=0.25, group=grp_r, tooltip="Used when there is no untaken swing liquidity beyond TP1.")
 tp1Pct     = input.float(50, "Close % at TP1", minval=0, maxval=100, step=5, group=grp_r)
@@ -44,6 +50,10 @@ slBuf      = input.float(0.25, "SL Buffer beyond structure (ATR)", minval=0.0, s
 minSlAtr   = input.float(0.5, "Min SL Distance (ATR)", minval=0.1, step=0.1, group=grp_r, tooltip="Keeps the stop outside normal noise.")
 maxSlAtr   = input.float(3.0, "Max SL Distance (ATR)", minval=0.5, step=0.25, group=grp_r, tooltip="Setups with a wider structural stop are skipped instead of squeezing the stop.")
 expiry     = input.int(30, "Setup Expiry (bars)", minval=3, group=grp_r)
+
+grp_l      = "🔗 Fast Scalp Link"
+ltfIn      = input.timeframe("", "Confirmation Timeframe", group=grp_l, tooltip="Lower timeframe the Fast Scalp trigger runs on. Empty = auto (M15 chart → 1m, H1 → 5m, H4 → 15m, D → 1h). Must be lower than the chart.")
+scalpLen   = input.int(3, "Fast Scalp Swing Length", minval=2, maxval=10, group=grp_l, tooltip="Keep equal to Swing Length in Fast Scalp.")
 
 grp_v      = "👁️ Display"
 showDash   = input.bool(true, "Dashboard", group=grp_v)
@@ -55,7 +65,8 @@ keepTrades = input.int(3, "Past Trades Kept on Chart", minval=0, maxval=30, grou
 // ═════════════════════════════════════════════════════════════════════════════
 
 atrVal    = ta.atr(14)
-isConfirm = entryMode == "Confirmation close"
+isLtf     = entryMode == "LTF confirm (Fast Scalp)"
+isConfirm = entryMode == "Confirmation close" or isLtf
 fmt(p)    => str.tostring(p, format.mintick)
 fR(x)     => (x >= 0 ? "+" : "") + str.tostring(x, "#.##") + "R"
 
@@ -66,6 +77,79 @@ htfBear  = not useHTF or hC < hE
 
 inKZ = not na(time(timeframe.period, londonSess)) or not na(time(timeframe.period, nySess))
 kzOK = not useKZ or inKZ
+
+// ═════════════════════════════════════════════════════════════════════════════
+// FAST SCALP TRIGGER on the lower timeframe (same rules as Fast Scalp GOLD v2.1):
+// a liquidity sweep, then a close through the last swing on the other side, with an FVG.
+// Returns 1 (bullish shift), -1 (bearish shift) or 0 for each lower-timeframe bar.
+// ═════════════════════════════════════════════════════════════════════════════
+
+f_scalpEvt(int len) =>
+    sPH = ta.pivothigh(high, len, len)
+    sPL = ta.pivotlow(low,  len, len)
+    var float[] sHi  = array.new_float()
+    var float[] sLo  = array.new_float()
+    var int   bSw    = na
+    var int   sSw    = na
+    var float sh     = na
+    var int   shB    = na
+    var bool  shOn   = false
+    var float sl     = na
+    var int   slB    = na
+    var bool  slOn   = false
+    if array.size(sLo) > 0
+        for i = array.size(sLo) - 1 to 0
+            v = array.get(sLo, i)
+            if low < v
+                if close > v
+                    bSw := bar_index
+                array.remove(sLo, i)
+    if array.size(sHi) > 0
+        for i = array.size(sHi) - 1 to 0
+            v = array.get(sHi, i)
+            if high > v
+                if close < v
+                    sSw := bar_index
+                array.remove(sHi, i)
+    if not na(sPH)
+        array.push(sHi, sPH)
+        sh   := sPH
+        shB  := bar_index - len
+        shOn := true
+        if array.size(sHi) > 20
+            array.shift(sHi)
+    if not na(sPL)
+        array.push(sLo, sPL)
+        sl   := sPL
+        slB  := bar_index - len
+        slOn := true
+        if array.size(sLo) > 20
+            array.shift(sLo)
+    // Displacement: an FVG in the last few bars of the shift
+    bool fvgUp = false
+    bool fvgDn = false
+    for j = 0 to 4
+        if low[j] > high[j + 2]
+            fvgUp := true
+        if high[j] < low[j + 2]
+            fvgDn := true
+    int ev = 0
+    if shOn and close > sh
+        shOn := false
+        if not na(bSw) and bSw >= shB and fvgUp
+            ev := 1
+    if slOn and close < sl
+        slOn := false
+        if not na(sSw) and sSw >= slB and fvgDn
+            ev := ev == 1 ? 0 : -1
+    ev
+
+chartSec = timeframe.in_seconds()
+autoLtf  = chartSec <= 60 ? timeframe.period : chartSec <= 900 ? "1" : chartSec <= 3600 ? "5" : chartSec <= 14400 ? "15" : "60"
+ltfTF    = ltfIn == "" ? autoLtf : ltfIn
+ltfEv    = request.security_lower_tf(syminfo.tickerid, ltfTF, f_scalpEvt(scalpLen))
+ltfBull  = array.includes(ltfEv, 1)
+ltfBear  = array.includes(ltfEv, -1)
 
 C_BUY   = color.new(#00C853, 0)
 C_SELL  = color.new(#FF5252, 0)
@@ -235,7 +319,7 @@ f_delPending(box bx, line ln, label tg, line bl, label bb) =>
 
 f_armMsg(d, entry, sl, tp, zt, zb) =>
     side = d == 1 ? "🟡 BUY" : "🟡 SELL"
-    isConfirm ? side + " zone armed " + fmt(zb) + "–" + fmt(zt) + " | wait for rejection close | TP1 " + fmt(tp) : side + " LIMIT " + fmt(entry) + " | SL " + fmt(sl) + " | TP1 " + fmt(tp) + " (" + str.tostring(math.abs(tp - entry) / math.abs(entry - sl), "#.#") + "R)"
+    isConfirm ? side + " zone armed " + fmt(zb) + "–" + fmt(zt) + (isLtf ? " | wait for Fast Scalp shift (" + ltfTF + ")" : " | wait for rejection close") + " | TP1 " + fmt(tp) : side + " LIMIT " + fmt(entry) + " | SL " + fmt(sl) + " | TP1 " + fmt(tp) + " (" + str.tostring(math.abs(tp - entry) / math.abs(entry - sl), "#.#") + "R)"
 
 w1 = tp1Pct / 100.0
 
@@ -270,7 +354,7 @@ if setDir != 0 and dirPos == 0
             far = d == 1 ? zBot : zTop
             if d * (close - far) < 0
                 doCancel := true   // closed through the zone → OB failed
-            else if setArmed and d * (close - open) > 0 and biasOK and kzOK
+            else if setArmed and (isLtf ? (d == 1 ? ltfBull : ltfBear) : d * (close - open) > 0) and biasOK and kzOK
                 slC = d == 1 ? math.min(setSL, close - minSlAtr * atrVal) : math.max(setSL, close + minSlAtr * atrVal)
                 if d * (legExt - close) >= minRR * d * (close - slC)
                     doFill := true
@@ -342,7 +426,7 @@ if setDir != 0 and dirPos == 0
         tp1Tag := f_tag(tp1Px,   "TP1 " + fmt(tp1Px) + "  " + str.tostring(r1, "#.#") + "R", color.new(#00C853, 30))
         tp2Tag := f_tag(tp2Px,   "TP2 " + fmt(tp2Px) + "  " + str.tostring(r2, "#.#") + "R", color.new(#00C853, 0))
         sigY = d == 1 ? low - atrVal * 0.3 : high + atrVal * 0.3
-        array.push(histLbls, label.new(bar_index, sigY, d == 1 ? "BUY" : "SELL", color=d == 1 ? C_BUY : C_SELL, textcolor=color.white, style=d == 1 ? label.style_label_up : label.style_label_down, size=size.small))
+        array.push(histLbls, label.new(bar_index, sigY, (d == 1 ? "BUY" : "SELL") + (isLtf ? " ✓" : ""), tooltip=isLtf ? "Confirmed by the Fast Scalp shift on " + ltfTF : "", color=d == 1 ? C_BUY : C_SELL, textcolor=color.white, style=d == 1 ? label.style_label_up : label.style_label_down, size=size.small))
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 2. TRADE MANAGEMENT — SL first when SL and TP share a bar (worst case)
@@ -503,7 +587,7 @@ if setDir != 0
         line.set_x2(zoneEnt, bar_index + EXT)
     label.set_x(pendTag, bar_index + EXT)
     label.set_color(pendTag, setArmed ? col : color.new(#78909C, 30))
-    label.set_text(pendTag, not setArmed ? side + " zone · R:R " + str.tostring(rr, "#.#") + " (need " + str.tostring(minRR, "#.#") + ")" : isConfirm ? side + " ZONE · wait rejection close" : side + " LIMIT " + fmt(setEntry) + "  SL " + fmt(setSL) + "  " + str.tostring(rr, "#.#") + "R")
+    label.set_text(pendTag, not setArmed ? side + " zone · R:R " + str.tostring(rr, "#.#") + " (need " + str.tostring(minRR, "#.#") + ")" : isConfirm ? side + " ZONE · " + (isLtf ? (touched ? "tapped · wait " + ltfTF + " shift" : "wait tap + " + ltfTF + " shift") : "wait rejection close") + "  SL " + fmt(setSL) : side + " LIMIT " + fmt(setEntry) + "  SL " + fmt(setSL) + "  " + str.tostring(rr, "#.#") + "R")
 
 if dirPos != 0
     box.set_right(tpZone, bar_index + EXT)
@@ -548,7 +632,7 @@ if showDash and barstate.islast
         statCol := pnl >= 0 ? C_TP : C_SL
     else if setDir != 0
         side    = setDir == 1 ? "BUY" : "SELL"
-        statTxt := not setArmed ? side + " zone (R:R low)" : isConfirm ? side + " zone · wait confirm" : side + " limit " + fmt(setEntry)
+        statTxt := not setArmed ? side + " zone (R:R low)" : isConfirm ? side + " zone · " + (isLtf ? (touched ? "tapped, wait shift" : "wait tap") : "wait confirm") : side + " limit " + fmt(setEntry)
         statCol := not setArmed ? C_MUTED : setDir == 1 ? C_BUY : C_SELL
     f_row(1, "Status", statTxt, statCol)
 

@@ -1,0 +1,750 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0
+// SMC × Scalp Confluence v1 — SMC Swing context + Fast Scalp trigger, one clear trade plan
+//
+// Signals only when BOTH engines agree:
+//   • SMC Swing v6.1 engine (on the "SMC Swing Timeframe"): structure trend + the active order block
+//     (BOS/CHOCH on close, the leg must leave an FVG, OB = origin candle in discount/premium).
+//   • Fast Scalp v2.1 engine (on this chart): liquidity sweep → market structure shift → FVG retrace.
+//   Grade  A+ = scalp sweep → entry sits inside the active SMC Swing OB, same direction
+//          A  = scalp setup with the SMC Swing trend
+//          B  = against it (never best; only if you allow it)
+//
+// Every signal is drawn as a full plan:
+//   ⏳ pending  — dashed ENTRY (limit) / SL / TP1 / TP2 / TP3 with prices and R, as soon as it arms
+//   ▶ filled   — solid lines + an entry label listing every level
+//   SL  = beyond the sweep wick (structural) + buffer, with ATR / price floor; too-wide → skipped
+//   TP1 = scalp displacement extreme (internal liquidity, ≥ Min R:R)
+//   TP2 = next untaken swing liquidity on this chart (R fallback)
+//   TP3 = SMC Swing liquidity: the context swing high / low (R fallback)
+//   Management: close 40% at TP1 → SL to entry, 30% at TP2 → SL to TP1, rest at TP3.
+//@version=5
+indicator("SMC × Scalp Confluence v1", shorttitle="SMC×Scalp", overlay=true, max_lines_count=300, max_boxes_count=200, max_labels_count=300, max_bars_back=500)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// INPUTS
+// ═════════════════════════════════════════════════════════════════════════════
+
+grp_ctx    = "🏛️ SMC Swing (context)"
+ctxTF      = input.timeframe("15", "SMC Swing Timeframe", group=grp_ctx, tooltip="The timeframe you run SMC Swing on. Should be higher than this chart (chart M1/M5 → 15, chart M15 → 60).")
+ctxLen     = input.int(5, "SMC Swing Length", minval=2, maxval=20, group=grp_ctx, tooltip="Keep equal to Swing Length in SMC Swing.")
+minGrade   = input.string("A+ — inside SMC Swing OB", "Minimum Grade", options=["A+ — inside SMC Swing OB", "A  — with SMC Swing trend", "B  — any"], group=grp_ctx, tooltip="A+ = both indicators agree on the same zone (best, fewer signals). A = scalp with the swing trend (more signals).")
+
+grp_sc     = "⚡ Fast Scalp (trigger)"
+swingLen   = input.int(3, "Scalp Swing Length", minval=2, maxval=10, group=grp_sc, tooltip="Keep equal to Swing Length in Fast Scalp.")
+reqSweep   = input.bool(true, "Require Liquidity Sweep before the shift", group=grp_sc)
+minFvgAtr  = input.float(0.1, "Min FVG Size (ATR)", minval=0.0, step=0.05, group=grp_sc)
+reqDisc    = input.bool(true, "Entry must be in Discount / Premium", group=grp_sc)
+
+grp_r      = "🎯 Entry / SL / TP"
+entryMode  = input.string("Limit @ FVG edge", "Entry Type", options=["Limit @ FVG edge", "Limit @ FVG 50% (CE)"], group=grp_r)
+minRR      = input.float(1.5, "Min R:R to TP1", minval=0.5, step=0.1, group=grp_r)
+tp2R       = input.float(2.5, "TP2 Fallback (R)", minval=1.0, step=0.25, group=grp_r, tooltip="Used when there is no untaken liquidity beyond TP1.")
+tp3R       = input.float(4.0, "TP3 Fallback (R)", minval=1.5, step=0.25, group=grp_r, tooltip="Used when there is no SMC Swing liquidity beyond TP2.")
+tp1Pct     = input.float(40, "Close % at TP1", minval=0, maxval=100, step=5, group=grp_r)
+tp2Pct     = input.float(30, "Close % at TP2", minval=0, maxval=100, step=5, group=grp_r, tooltip="The rest closes at TP3.")
+moveBE     = input.bool(true, "SL → Entry after TP1", group=grp_r)
+trailTP1   = input.bool(true, "SL → TP1 after TP2", group=grp_r)
+slBuf      = input.float(0.15, "SL Buffer beyond sweep (ATR)", minval=0.0, step=0.05, group=grp_r)
+minSlAtr   = input.float(0.5, "Min SL Distance (ATR)", minval=0.1, step=0.1, group=grp_r)
+minSlPts   = input.float(2.0, "Min SL Distance (price, 0 = off)", minval=0.0, step=0.1, group=grp_r, tooltip="Price-unit floor. Gold: 2.0 = $2 so spread and noise don't take the stop.")
+maxSlAtr   = input.float(3.0, "Max SL Distance (ATR)", minval=0.5, step=0.25, group=grp_r, tooltip="Setups needing a wider stop are skipped, never squeezed.")
+maxSlPts   = input.float(10.0, "Max SL Distance (price, 0 = off)", minval=0.0, step=0.5, group=grp_r)
+expiry     = input.int(15, "Setup Expiry (bars)", minval=3, group=grp_r)
+
+grp_f      = "🧭 Filters"
+useSess    = input.bool(true, "Only trade London + NY hours", group=grp_f, tooltip="Times are UTC.")
+sessStr    = input.session("0700-2000", "Active Session (UTC)", group=grp_f)
+coolBars   = input.int(5, "Cooldown Bars After a Loss", minval=0, group=grp_f, tooltip="After 2 losses in a row the cooldown is 4x longer.")
+
+grp_v      = "👁️ Display"
+showDash   = input.bool(true, "Dashboard", group=grp_v)
+showCtx    = input.bool(true, "Active SMC Swing OB", group=grp_v)
+showStruct = input.bool(true, "MSS line of the setup", group=grp_v)
+keepTrades = input.int(3, "Past Trades Kept on Chart", minval=0, maxval=30, group=grp_v)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PALETTE
+// ═════════════════════════════════════════════════════════════════════════════
+
+color cBull  = #26A69A
+color cBear  = #EF5350
+color cGold  = #FFB300
+color cMute  = #787B86
+color cPanel = #131722
+color cEntry = #2196F3
+color cTP    = #00C853
+EXT          = 10   // bars the live plan extends past the last bar
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CORE
+// ═════════════════════════════════════════════════════════════════════════════
+
+atrVal = ta.atr(14)
+sessOK = not useSess or not na(time(timeframe.period, sessStr, "UTC"))
+fmt(p) => str.tostring(p, format.mintick)
+fR(x)  => (x >= 0 ? "+" : "") + str.tostring(x, "#.##") + "R"
+
+slMinDist = math.max(atrVal * minSlAtr, minSlPts)
+slMaxDist = maxSlPts > 0 ? math.min(atrVal * maxSlAtr, maxSlPts) : atrVal * maxSlAtr
+w1 = tp1Pct / 100.0
+w2 = math.min(tp2Pct, 100.0 - tp1Pct) / 100.0
+
+// ═════════════════════════════════════════════════════════════════════════════
+// SMC SWING ENGINE (context timeframe) — same rules as SMC Swing v6.1
+// Returns: trend, active OB direction / top / bottom, last unbroken swing high / low (liquidity)
+// ═════════════════════════════════════════════════════════════════════════════
+
+f_swingCtx(int len) =>
+    cPH  = ta.pivothigh(high, len, len)
+    cPL  = ta.pivotlow(low,  len, len)
+    cAtr = ta.atr(14)
+    var float sh   = na
+    var int   shB  = na
+    var bool  shOn = false
+    var float sl   = na
+    var int   slB  = na
+    var bool  slOn = false
+    var int   tr   = 0
+    var int   zD   = 0
+    var float zT   = na
+    var float zB   = na
+    var int   zBar = na
+    if not na(cPH)
+        sh   := cPH
+        shB  := bar_index - len
+        shOn := true
+    if not na(cPL)
+        sl   := cPL
+        slB  := bar_index - len
+        slOn := true
+    bool up = shOn and close > sh
+    bool dn = slOn and close < sl
+    if up and dn
+        shOn := false
+        slOn := false
+        up   := close > open
+        dn   := not up
+    if (zD == 1 and close < zB) or (zD == -1 and close > zT) or (not na(zBar) and bar_index - zBar > 100)
+        zD := 0
+    int d = up ? 1 : dn ? -1 : 0
+    if d != 0
+        if d == 1
+            shOn := false
+        else
+            slOn := false
+        tr := d
+        zD := 0
+        n = math.min(bar_index - (d == 1 ? shB : slB), 200)
+        float o0   = d == 1 ? low : high
+        int   off0 = 0
+        for i = 0 to n
+            v = d == 1 ? low[i] : high[i]
+            if d * (o0 - v) > 0
+                o0   := v
+                off0 := i
+        float ext = d == 1 ? high : low
+        for i = 0 to off0
+            v = d == 1 ? high[i] : low[i]
+            if d * (v - ext) > 0
+                ext := v
+        bool fvg = false
+        if off0 >= 2
+            for j = 0 to off0 - 2
+                if (d == 1 and low[j] > high[j + 2]) or (d == -1 and high[j] < low[j + 2])
+                    fvg := true
+                    break
+        obNear = d == 1 ? high[off0] : low[off0]
+        if fvg and d * ((o0 + ext) / 2 - obNear) >= 0 and math.abs(obNear - o0) + 0.25 * cAtr <= 3.0 * cAtr
+            zD   := d
+            zT   := math.max(obNear, o0)
+            zB   := math.min(obNear, o0)
+            zBar := bar_index
+    float liqH = shOn ? sh : na
+    float liqL = slOn ? sl : na
+    [tr, zD, zT, zB, liqH, liqL]
+
+// Values of the last CLOSED context bar (non-repainting)
+f_swingCtxPrev(int len) =>
+    [t, zd, zt, zb, lh, ll] = f_swingCtx(len)
+    [t[1], zd[1], zt[1], zb[1], lh[1], ll[1]]
+
+[swTrend, swDir, swTop, swBot, swLiqH, swLiqL] = request.security(syminfo.tickerid, ctxTF, f_swingCtxPrev(ctxLen), lookahead=barmerge.lookahead_on)
+
+minG = str.startswith(minGrade, "A+") ? 3 : str.startswith(minGrade, "A") ? 2 : 1
+
+f_grade(int d, float lo, float hi) =>
+    (swDir == d and lo <= swTop and hi >= swBot) ? 3 : swTrend == d ? 2 : 1
+
+f_gTxt(int g) =>
+    g == 3 ? "A+ " : g == 2 ? "A " : "B "
+
+// Active SMC Swing OB on this chart
+var box ctxBox = na
+if showCtx
+    if swDir != 0 and (na(ctxBox) or swTop != swTop[1] or swBot != swBot[1] or swDir != swDir[1])
+        if not na(ctxBox)
+            box.delete(ctxBox)
+        ctxBox := box.new(bar_index, swTop, bar_index + EXT, swBot, border_color=color.new(cGold, 60), border_style=line.style_dotted, bgcolor=color.new(cGold, 92), text="SMC " + (swDir == 1 ? "BUY" : "SELL") + " OB", text_size=size.tiny, text_color=color.new(cGold, 30), text_halign=text.align_left, text_valign=text.align_top)
+    if swDir == 0 and not na(ctxBox)
+        box.delete(ctxBox)
+        ctxBox := na
+    if not na(ctxBox)
+        box.set_right(ctxBox, bar_index + EXT)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// FAST SCALP ENGINE (this chart) — liquidity pools, sweeps, structure
+// ═════════════════════════════════════════════════════════════════════════════
+
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low,  swingLen, swingLen)
+
+var float[] hiPools      = array.new_float()
+var float[] loPools      = array.new_float()
+var int     bullSweepBar = na
+var int     bearSweepBar = na
+
+if array.size(loPools) > 0
+    for i = array.size(loPools) - 1 to 0
+        lvl = array.get(loPools, i)
+        if low < lvl
+            if close > lvl
+                bullSweepBar := bar_index
+            array.remove(loPools, i)
+if array.size(hiPools) > 0
+    for i = array.size(hiPools) - 1 to 0
+        lvl = array.get(hiPools, i)
+        if high > lvl
+            if close < lvl
+                bearSweepBar := bar_index
+            array.remove(hiPools, i)
+if not na(ph)
+    array.push(hiPools, ph)
+    if array.size(hiPools) > 40
+        array.shift(hiPools)
+if not na(pl)
+    array.push(loPools, pl)
+    if array.size(loPools) > 40
+        array.shift(loPools)
+
+var float shLvl  = na
+var int   shBar  = na
+var bool  shLive = false
+var float slLvl  = na
+var int   slBar  = na
+var bool  slLive = false
+
+if not na(ph)
+    shLvl  := ph
+    shBar  := bar_index - swingLen
+    shLive := true
+if not na(pl)
+    slLvl  := pl
+    slBar  := bar_index - swingLen
+    slLive := true
+
+bool bullBrk = barstate.isconfirmed and shLive and close > shLvl
+bool bearBrk = barstate.isconfirmed and slLive and close < slLvl
+if bullBrk and bearBrk
+    shLive  := false
+    slLive  := false
+    bullBrk := close > open
+    bearBrk := not bullBrk
+if bullBrk
+    shLive := false
+if bearBrk
+    slLive := false
+brkDir = bullBrk ? 1 : bearBrk ? -1 : 0
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TARGETS — TP1 scalp liquidity, TP2 next chart liquidity, TP3 SMC Swing liquidity
+// ═════════════════════════════════════════════════════════════════════════════
+
+f_plan(int d, float e, float s, float ext) =>
+    risk = d * (e - s)
+    t1   = ext
+    r1   = d * (t1 - e) / risk
+    float liq = na
+    float[] pools = d == 1 ? hiPools : loPools
+    if array.size(pools) > 0
+        for k = 0 to array.size(pools) - 1
+            lvl = array.get(pools, k)
+            if d * (lvl - t1) >= risk * 0.5 and d * (lvl - e) <= risk * 8
+                if na(liq) or d * (liq - lvl) > 0
+                    liq := lvl
+    t2 = na(liq) ? e + d * risk * math.max(tp2R, r1 + 0.75) : liq
+    r2 = d * (t2 - e) / risk
+    cl = d == 1 ? swLiqH : swLiqL
+    t3 = not na(cl) and d * (cl - t2) >= risk * 0.5 and d * (cl - e) <= risk * 12 ? cl : e + d * risk * math.max(tp3R, r2 + 1.0)
+    [t1, t2, t3]
+
+// ═════════════════════════════════════════════════════════════════════════════
+// STATE
+// ═════════════════════════════════════════════════════════════════════════════
+
+// Pending setup
+var int   setDir   = 0
+var int   setBar   = na
+var bool  setArmed = false
+var int   setGrade = 1
+var float setLo    = na
+var float setHi    = na
+var float setEntry = na
+var float setSL    = na
+var float legExt   = na
+var float p1       = na
+var float p2       = na
+var float p3       = na
+var box   fvgBox   = na
+var line  brkLn    = na
+var label brkLbl   = na
+
+// Open trade
+var int   dirPos     = 0
+var int   entryBar   = na
+var float entryPx    = na
+var float stopPx     = na
+var float riskDist   = na
+var float tp1Px      = na
+var float tp2Px      = na
+var float tp3Px      = na
+var int   stage      = 0
+var float remaining  = 1.0
+var float tradeR     = 0.0
+var int   tradeGrade = 1
+
+// Stats / discipline
+var int   wins        = 0
+var int   losses      = 0
+var int   scratches   = 0
+var float grossWin    = 0.0
+var float grossLoss   = 0.0
+var float netR        = 0.0
+var int   lossStreak  = 0
+var int   lastExitBar = na
+
+coolLen = lossStreak >= 2 ? coolBars * 4 : lossStreak == 1 ? coolBars : 0
+coolOK  = na(lastExitBar) or bar_index - lastExitBar > coolLen
+
+// Plan drawings: lines [entry, sl, tp1, tp2, tp3], boxes [reward, risk], tags same order as lines
+var line[]  pLines = array.new_line()
+var box[]   pBoxes = array.new_box()
+var label[] pTags  = array.new_label()
+
+var box[]   histBoxes = array.new_box()
+var line[]  histLines = array.new_line()
+var label[] histLbls  = array.new_label()
+
+f_trim() =>
+    while array.size(histBoxes) > keepTrades * 2
+        box.delete(array.shift(histBoxes))
+    while array.size(histLines) > keepTrades * 6
+        line.delete(array.shift(histLines))
+    while array.size(histLbls) > keepTrades * 6
+        label.delete(array.shift(histLbls))
+
+f_planDraw() =>
+    x1 = bar_index
+    x2 = bar_index + EXT
+    array.push(pBoxes, box.new(x1, 0.0, x2, 0.0, border_color=color(na), bgcolor=color.new(cBull, 90)))
+    array.push(pBoxes, box.new(x1, 0.0, x2, 0.0, border_color=color(na), bgcolor=color.new(cBear, 88)))
+    array.push(pLines, line.new(x1, 0.0, x2, 0.0, color=cEntry, width=2))
+    array.push(pLines, line.new(x1, 0.0, x2, 0.0, color=cBear,  width=2))
+    array.push(pLines, line.new(x1, 0.0, x2, 0.0, color=color.new(cTP, 30), width=1))
+    array.push(pLines, line.new(x1, 0.0, x2, 0.0, color=color.new(cTP, 15), width=1))
+    array.push(pLines, line.new(x1, 0.0, x2, 0.0, color=cTP,   width=2))
+    for c in array.from(cEntry, cBear, color.new(cTP, 30), color.new(cTP, 15), cTP)
+        array.push(pTags, label.new(x2, 0.0, "", color=c, textcolor=color.white, style=label.style_label_left, size=size.small))
+
+// Update every level, text and style of the plan. live = filled trade, stg = targets already hit.
+f_planSet(int d, float e, float s, float t1, float t2, float t3, float risk, bool live, int g, int stg, string slNote) =>
+    if array.size(pLines) == 5
+        x2   = bar_index + EXT
+        side = d == 1 ? "BUY" : "SELL"
+        ys   = array.from(e, s, t1, t2, t3)
+        for i = 0 to 4
+            ln = array.get(pLines, i)
+            line.set_y1(ln, array.get(ys, i))
+            line.set_y2(ln, array.get(ys, i))
+            line.set_x2(ln, x2)
+            line.set_style(ln, live and (i == 0 or i == 1 or i == 4) ? line.style_solid : line.style_dashed)
+            tg = array.get(pTags, i)
+            label.set_xy(tg, x2, array.get(ys, i))
+        bR = array.get(pBoxes, 0)
+        box.set_top(bR, math.max(e, t3))
+        box.set_bottom(bR, math.min(e, t3))
+        box.set_right(bR, x2)
+        bS = array.get(pBoxes, 1)
+        box.set_top(bS, math.max(e, s))
+        box.set_bottom(bS, math.min(e, s))
+        box.set_right(bS, x2)
+        label.set_text(array.get(pTags, 0), live ? "▶ " + f_gTxt(g) + side + " ENTRY " + fmt(e) : "⏳ " + f_gTxt(g) + side + " LIMIT " + fmt(e))
+        label.set_color(array.get(pTags, 0), g == 3 ? cGold : cEntry)
+        label.set_text(array.get(pTags, 1), "SL " + fmt(s) + "  " + slNote)
+        label.set_text(array.get(pTags, 2), "TP1 " + fmt(t1) + "  " + str.tostring(math.abs(t1 - e) / risk, "#.#") + "R" + (stg >= 1 ? " ✓" : ""))
+        label.set_text(array.get(pTags, 3), "TP2 " + fmt(t2) + "  " + str.tostring(math.abs(t2 - e) / risk, "#.#") + "R" + (stg >= 2 ? " ✓" : ""))
+        label.set_text(array.get(pTags, 4), "TP3 " + fmt(t3) + "  " + str.tostring(math.abs(t3 - e) / risk, "#.#") + "R")
+
+// Filled: restart the plan at the fill bar
+f_planFill() =>
+    for ln in pLines
+        line.set_x1(ln, bar_index)
+    for bx in pBoxes
+        box.set_left(bx, bar_index)
+
+f_planDelete() =>
+    for ln in pLines
+        line.delete(ln)
+    for bx in pBoxes
+        box.delete(bx)
+    for tg in pTags
+        label.delete(tg)
+    array.clear(pLines)
+    array.clear(pBoxes)
+    array.clear(pTags)
+
+// Closed: freeze lines/boxes at the exit bar and keep them as history; price tags go
+f_planArchive() =>
+    for ln in pLines
+        line.set_x2(ln, bar_index)
+        array.push(histLines, ln)
+    for bx in pBoxes
+        box.set_right(bx, bar_index)
+        array.push(histBoxes, bx)
+    for tg in pTags
+        label.delete(tg)
+    array.clear(pLines)
+    array.clear(pBoxes)
+    array.clear(pTags)
+    f_trim()
+
+f_delSetup(box fb, line bl, label bb) =>
+    if not na(fb)
+        box.delete(fb)
+    if not na(bl)
+        line.delete(bl)
+    if not na(bb)
+        label.delete(bb)
+
+f_planMsg(int d, int g, float e, float s, float t1, float t2, float t3) =>
+    f_gTxt(g) + (d == 1 ? "BUY" : "SELL") + " @ " + fmt(e) + " | SL " + fmt(s) + " | TP1 " + fmt(t1) + " | TP2 " + fmt(t2) + " | TP3 " + fmt(t3)
+
+bool evArmedL = false
+bool evArmedS = false
+bool evFillL  = false
+bool evFillS  = false
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. PENDING SETUP — re-grade, fill, cancel, extend
+// ═════════════════════════════════════════════════════════════════════════════
+
+if setDir != 0 and dirPos == 0
+    d = setDir
+    setGrade := f_grade(d, setLo, setHi)
+    gradeOK  = setGrade >= minG
+    bool  doFill   = false
+    bool  doCancel = false
+    float fillPx   = na
+
+    hitEntry = d == 1 ? low <= setEntry : high >= setEntry
+    if hitEntry
+        if setArmed and gradeOK and sessOK and coolOK
+            fillPx := d == 1 ? math.min(setEntry, open) : math.max(setEntry, open)   // gap → fill at open
+            doFill := d * (fillPx - setSL) > 0
+        doCancel := not doFill   // FVG tagged without a valid entry → setup used up
+
+    if not doFill and not doCancel and (bar_index - setBar > expiry or not gradeOK)
+        doCancel := true
+
+    if not doFill and not doCancel
+        legExt := d == 1 ? math.max(legExt, high) : math.min(legExt, low)
+        [a1, a2, a3] = f_plan(d, setEntry, setSL, legExt)
+        p1 := a1
+        p2 := a2
+        p3 := a3
+        if not setArmed and d * (legExt - setEntry) >= minRR * d * (setEntry - setSL)
+            setArmed := true
+            f_planDraw()
+            evArmedL := d == 1
+            evArmedS := d == -1
+            alert("⏳ " + f_planMsg(d, setGrade, setEntry, setSL, p1, p2, p3) + " (limit)", alert.freq_once_per_bar_close)
+
+    if doCancel
+        f_planDelete()
+        f_delSetup(fvgBox, brkLn, brkLbl)
+        setDir := 0
+
+    if doFill
+        dirPos     := d
+        entryBar   := bar_index
+        entryPx    := fillPx
+        stopPx     := setSL
+        riskDist   := d * (entryPx - stopPx)
+        tp1Px      := p1
+        tp2Px      := p2
+        tp3Px      := p3
+        tradeGrade := setGrade
+        stage      := 0
+        remaining  := 1.0
+        tradeR     := 0.0
+        evFillL    := d == 1
+        evFillS    := d == -1
+        f_planFill()
+
+        r1 = d * (tp1Px - entryPx) / riskDist
+        r2 = d * (tp2Px - entryPx) / riskDist
+        r3 = d * (tp3Px - entryPx) / riskDist
+        alert("▶ " + f_planMsg(d, tradeGrade, entryPx, stopPx, tp1Px, tp2Px, tp3Px) + " (filled)", alert.freq_once_per_bar)
+
+        // Entry label with the whole plan
+        side = d == 1 ? "BUY" : "SELL"
+        txt  = "▶ " + f_gTxt(tradeGrade) + side + "  " + fmt(entryPx) + "\nSL   " + fmt(stopPx) + "   -1R\nTP1 " + fmt(tp1Px) + "   " + str.tostring(r1, "#.#") + "R\nTP2 " + fmt(tp2Px) + "   " + str.tostring(r2, "#.#") + "R\nTP3 " + fmt(tp3Px) + "   " + str.tostring(r3, "#.#") + "R"
+        array.push(histLbls, label.new(bar_index, d == 1 ? low - atrVal * 0.4 : high + atrVal * 0.4, txt, color=tradeGrade == 3 ? cGold : d == 1 ? cBull : cBear, textcolor=tradeGrade == 3 ? color.black : color.white, style=d == 1 ? label.style_label_up : label.style_label_down, textalign=text.align_left, size=size.normal))
+
+        f_delSetup(fvgBox, na, na)
+        fvgBox := na
+        if not na(brkLn)
+            array.push(histLines, brkLn)
+        if not na(brkLbl)
+            array.push(histLbls, brkLbl)
+        brkLn  := na
+        brkLbl := na
+        setDir := 0
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. TRADE MANAGEMENT — SL first when SL and a TP share a bar (worst case)
+// ═════════════════════════════════════════════════════════════════════════════
+
+if dirPos != 0
+    d      = dirPos
+    canTP  = bar_index > entryBar   // no TP on the fill bar: intrabar order is unknown
+    slHit  = d == 1 ? low <= stopPx : high >= stopPx   // valid on the fill bar: price passes entry before SL
+    hit1   = canTP and (d == 1 ? high >= tp1Px : low <= tp1Px)
+    hit2   = canTP and (d == 1 ? high >= tp2Px : low <= tp2Px)
+    hit3   = canTP and (d == 1 ? high >= tp3Px : low <= tp3Px)
+    tpSty  = d == 1 ? label.style_label_down : label.style_label_up
+    slSty  = d == 1 ? label.style_label_up   : label.style_label_down
+    side   = d == 1 ? "Long" : "Short"
+    closed = false
+
+    if slHit
+        rSL        = d * (stopPx - entryPx) / riskDist
+        tradeR    += remaining * rSL
+        remaining := 0.0
+        closed    := true
+        txt = rSL < -0.01 ? "SL" : rSL > 0.01 ? "SL @ TP1" : "BE"
+        alert(side + " " + txt + " " + fmt(stopPx) + " (" + fR(tradeR) + ")", alert.freq_once_per_bar)
+        array.push(histLbls, label.new(bar_index, stopPx, txt, color=rSL < -0.01 ? cBear : cMute, textcolor=color.white, style=slSty, size=size.tiny))
+    else
+        if stage < 1 and hit1
+            tradeR    += w1 * d * (tp1Px - entryPx) / riskDist
+            remaining -= w1
+            stage     := 1
+            if moveBE
+                stopPx := entryPx
+            alert(side + " TP1 hit " + fmt(tp1Px) + (moveBE ? " → SL to entry" : ""), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp1Px, "TP1", color=cTP, textcolor=color.white, style=tpSty, size=size.tiny))
+        if stage == 1 and hit2 and remaining > 0.0001
+            tradeR    += w2 * d * (tp2Px - entryPx) / riskDist
+            remaining -= w2
+            stage     := 2
+            if trailTP1
+                stopPx := tp1Px
+            alert(side + " TP2 hit " + fmt(tp2Px) + (trailTP1 ? " → SL to TP1" : ""), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp2Px, "TP2", color=cTP, textcolor=color.white, style=tpSty, size=size.tiny))
+        if stage == 2 and hit3 and remaining > 0.0001
+            tradeR    += remaining * d * (tp3Px - entryPx) / riskDist
+            remaining := 0.0
+            stage     := 3
+            alert(side + " TP3 hit " + fmt(tp3Px) + " (" + fR(tradeR) + ")", alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp3Px, "TP3", color=cTP, textcolor=color.white, style=tpSty, size=size.tiny))
+        if remaining <= 0.0001
+            closed := true
+
+    if closed
+        netR += tradeR
+        if tradeR > 0.01
+            wins       += 1
+            grossWin   += tradeR
+            lossStreak := 0
+        else if tradeR < -0.01
+            losses     += 1
+            grossLoss  -= tradeR
+            lossStreak += 1
+        else
+            scratches += 1
+        lastExitBar := bar_index
+        f_planArchive()
+        dirPos    := 0
+        stage     := 0
+        remaining := 1.0
+        tradeR    := 0.0
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. NEW SETUP on a scalp market structure shift (only when flat)
+// ═════════════════════════════════════════════════════════════════════════════
+
+if brkDir != 0 and dirPos == 0
+    if setDir != 0
+        f_planDelete()
+        f_delSetup(fvgBox, brkLn, brkLbl)
+        setDir := 0
+
+    d        = brkDir
+    swingBar = d == 1 ? shBar : slBar
+    swingLvl = d == 1 ? shLvl : slLvl
+    sweepBar = d == 1 ? bullSweepBar : bearSweepBar
+    sweptOK  = not reqSweep or (not na(sweepBar) and sweepBar >= swingBar)
+
+    if sessOK and coolOK and sweptOK and (minG == 1 or swTrend == d)
+        n = math.min(bar_index - swingBar, 200)
+        // Leg origin (the sweep wick)
+        float o0   = d == 1 ? low : high
+        int   off0 = 0
+        for i = 0 to n
+            v = d == 1 ? low[i] : high[i]
+            if d * (o0 - v) > 0
+                o0   := v
+                off0 := i
+        float ext = d == 1 ? high : low
+        for i = 0 to off0
+            v = d == 1 ? high[i] : low[i]
+            if d * (v - ext) > 0
+                ext := v
+        // Unfilled FVG closest to the origin
+        float fNear = na
+        float fFar  = na
+        int   fOff  = na
+        float aft   = na
+        if off0 >= 2
+            for j = 0 to off0 - 2
+                gNear = d == 1 ? low[j]      : high[j]
+                gFar  = d == 1 ? high[j + 2] : low[j + 2]
+                if d * (gNear - gFar) > 0
+                    rem = na(aft) ? gNear : (d == 1 ? math.min(gNear, aft) : math.max(gNear, aft))
+                    if d * (rem - gFar) >= minFvgAtr * atrVal
+                        fNear := rem
+                        fFar  := gFar
+                        fOff  := j + 2
+                aft := na(aft) ? (d == 1 ? low[j] : high[j]) : (d == 1 ? math.min(aft, low[j]) : math.max(aft, high[j]))
+
+        if not na(fNear)
+            entryLvl = entryMode == "Limit @ FVG 50% (CE)" ? (fNear + fFar) / 2 : fNear
+            stopLvl  = d == 1 ? math.min(o0 - slBuf * atrVal, entryLvl - slMinDist) : math.max(o0 + slBuf * atrVal, entryLvl + slMinDist)
+            risk     = d * (entryLvl - stopLvl)
+            discOK   = not reqDisc or d * ((o0 + ext) / 2 - entryLvl) >= 0
+            gLo      = math.min(o0, entryLvl)
+            gHi      = math.max(o0, entryLvl)
+            grade    = f_grade(d, gLo, gHi)
+
+            if discOK and risk > 0 and risk <= slMaxDist and grade >= minG
+                setDir   := d
+                setBar   := bar_index
+                setGrade := grade
+                setLo    := gLo
+                setHi    := gHi
+                setEntry := entryLvl
+                setSL    := stopLvl
+                legExt   := ext
+                [a1, a2, a3] = f_plan(d, entryLvl, stopLvl, ext)
+                p1 := a1
+                p2 := a2
+                p3 := a3
+                setArmed := d * (ext - entryLvl) >= minRR * risk
+
+                col     = d == 1 ? cBull : cBear
+                fvgBox := box.new(bar_index - fOff, math.max(fNear, fFar), bar_index + EXT, math.min(fNear, fFar), border_color=color.new(col, 60), border_style=line.style_dashed, bgcolor=color.new(col, 88))
+                if showStruct
+                    brkLn  := line.new(swingBar, swingLvl, bar_index, swingLvl, color=color.new(cGold, 30), style=line.style_dashed, width=1)
+                    brkLbl := label.new(math.round((swingBar + bar_index) / 2), swingLvl, "MSS", color=color(na), textcolor=cGold, style=d == 1 ? label.style_label_down : label.style_label_up, size=size.tiny)
+
+                if setArmed
+                    f_planDraw()
+                    evArmedL := d == 1
+                    evArmedS := d == -1
+                    alert("⏳ " + f_planMsg(d, setGrade, setEntry, setSL, p1, p2, p3) + " (limit)", alert.freq_once_per_bar_close)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 4. KEEP THE LIVE PLAN AT THE RIGHT EDGE
+// ═════════════════════════════════════════════════════════════════════════════
+
+if setDir != 0
+    box.set_right(fvgBox, bar_index + EXT)
+    if setArmed
+        f_planSet(setDir, setEntry, setSL, p1, p2, p3, math.abs(setEntry - setSL), false, setGrade, 0, "-1R")
+
+if dirPos != 0
+    slNote = stage >= 2 and trailTP1 ? "→ TP1 (locked)" : stage >= 1 and moveBE ? "→ BE" : "-1R"
+    f_planSet(dirPos, entryPx, stopPx, tp1Px, tp2Px, tp3Px, riskDist, true, tradeGrade, stage, slNote)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ALERTS / DATA WINDOW
+// ═════════════════════════════════════════════════════════════════════════════
+
+alertcondition(evArmedL, "BUY plan armed",  "⏳ SMC×Scalp BUY limit armed")
+alertcondition(evArmedS, "SELL plan armed", "⏳ SMC×Scalp SELL limit armed")
+alertcondition(evFillL,  "BUY entry",       "▶ SMC×Scalp BUY entry")
+alertcondition(evFillS,  "SELL entry",      "▶ SMC×Scalp SELL entry")
+
+plot(dirPos, "Position", display=display.data_window)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DASHBOARD
+// ═════════════════════════════════════════════════════════════════════════════
+
+var table dash = table.new(position.bottom_right, 2, 9, bgcolor=cPanel, border_width=1, border_color=color.new(cMute, 70), frame_width=1, frame_color=color.new(cGold, 40))
+
+f_row(r, k, v, vc) =>
+    table.cell(dash, 0, r, k, text_color=cMute, text_size=size.small, text_halign=text.align_left)
+    table.cell(dash, 1, r, v, text_color=vc, text_size=size.small, text_halign=text.align_right)
+
+if showDash and barstate.islast
+    table.clear(dash, 0, 0, 1, 8)
+
+    ctxTxt = (swTrend == 1 ? "BULL ▲" : swTrend == -1 ? "BEAR ▼" : "—") + (swDir != 0 ? "  · OB " + fmt(swBot) + "–" + fmt(swTop) : "")
+    f_row(0, "SMC Swing", ctxTxt, swDir != 0 ? cGold : swTrend == 1 ? cBull : swTrend == -1 ? cBear : cMute)
+
+    string statTxt = not sessOK ? "Off-hours" : not coolOK ? "Cooldown (" + str.tostring(lossStreak) + " losses)" : "Waiting for confluence"
+    color  statCol = not coolOK ? cGold : cMute
+    bool   showPlan = false
+    int    pd = 0
+    float  pe = na
+    float  ps = na
+    float  q1 = na
+    float  q2 = na
+    float  q3 = na
+    if dirPos != 0
+        pnl      = tradeR + remaining * dirPos * (close - entryPx) / riskDist
+        statTxt := "▶ " + f_gTxt(tradeGrade) + (dirPos == 1 ? "LONG " : "SHORT ") + fR(pnl)
+        statCol := pnl >= 0 ? cBull : cBear
+        showPlan := true
+        pd := dirPos
+        pe := entryPx
+        ps := stopPx
+        q1 := tp1Px
+        q2 := tp2Px
+        q3 := tp3Px
+    else if setDir != 0 and setArmed
+        statTxt := "⏳ " + f_gTxt(setGrade) + (setDir == 1 ? "BUY LIMIT" : "SELL LIMIT")
+        statCol := setGrade == 3 ? cGold : setDir == 1 ? cBull : cBear
+        showPlan := true
+        pd := setDir
+        pe := setEntry
+        ps := setSL
+        q1 := p1
+        q2 := p2
+        q3 := p3
+    f_row(1, "Status", statTxt, statCol)
+
+    decided = wins + losses
+    winRate = decided > 0 ? wins * 100.0 / decided : 0.0
+    f_row(2, "Win rate", decided > 0 ? str.tostring(winRate, "#") + "%  (" + str.tostring(wins) + "W " + str.tostring(losses) + "L " + str.tostring(scratches) + "BE)" : "—", decided == 0 ? cMute : winRate >= 50 ? cBull : cBear)
+    pf = grossLoss > 0 ? grossWin / grossLoss : na
+    f_row(3, "Net", fR(netR) + (na(pf) ? "" : "  ·  PF " + str.tostring(pf, "#.##")), netR >= 0 ? cBull : cBear)
+
+    if showPlan
+        rk = dirPos != 0 ? riskDist : math.abs(pe - ps)
+        f_row(4, "Entry", fmt(pe), cEntry)
+        f_row(5, "SL",  fmt(ps), cBear)
+        f_row(6, "TP1", fmt(q1) + "  (" + str.tostring(math.abs(q1 - pe) / rk, "#.#") + "R)" + (dirPos != 0 and stage >= 1 ? " ✓" : ""), cTP)
+        f_row(7, "TP2", fmt(q2) + "  (" + str.tostring(math.abs(q2 - pe) / rk, "#.#") + "R)" + (dirPos != 0 and stage >= 2 ? " ✓" : ""), cTP)
+        f_row(8, "TP3", fmt(q3) + "  (" + str.tostring(math.abs(q3 - pe) / rk, "#.#") + "R)", cTP)
