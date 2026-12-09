@@ -1,284 +1,211 @@
 // This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0
-// © SMC + Swing Pro v5.1 — Clean chart: signals + Entry / SL / TP only
+// © SMC Swing v6 — Sweep → Structure break (displacement) → Order-Block retrace
+//
+// Model (one trade at a time, confirmed bars only, no repaint):
+//   1. Swing pivots define structure. A close beyond the last unbroken swing = BOS (with trend)
+//      or CHOCH (trend flip).
+//   2. The break leg must show displacement (a Fair Value Gap). Optional: liquidity sweep
+//      (a wick through an old swing that closed back) before the break.
+//   3. The order block = candle at the origin of the leg. It must sit in the discount (longs) /
+//      premium (shorts) half of the leg.
+//   4. Entry is a LIMIT on the retrace into the OB, not a chase at the break candle.
+//   5. SL sits beyond the leg origin (the structural invalidation) plus an ATR buffer. Setups whose
+//      stop would be too wide are skipped, never squeezed.
+//   6. TP1 = the high/low the impulse made (internal liquidity). The setup only arms when TP1 offers
+//      at least Min R:R. TP2 = the nearest untaken swing liquidity beyond TP1 (R-multiple fallback).
 //@version=5
-indicator("SMC + Swing v5.1", overlay=true, max_lines_count=500, max_boxes_count=500, max_labels_count=500, max_bars_back=5000)
+indicator("SMC Swing v6", overlay=true, max_lines_count=200, max_boxes_count=200, max_labels_count=200, max_bars_back=500)
 
 // ═════════════════════════════════════════════════════════════════════════════
 // INPUTS
 // ═════════════════════════════════════════════════════════════════════════════
 
-grp_risk     = "🎯 Entry / SL / TP"
-tp1R         = input.float(1.5, "TP1 (R multiple)",        minval=0.1, step=0.25, group=grp_risk, tooltip="Target distance as a multiple of the stop distance (1R = SL distance).")
-tp2R         = input.float(2.0, "TP2 (R multiple)",        minval=0.1, step=0.25, group=grp_risk)
-tp3R         = input.float(3.0, "TP3 (R multiple)",        minval=0.1, step=0.25, group=grp_risk)
-tp1Pct       = input.float(40,  "Close % at TP1",          minval=0, maxval=100, step=5, group=grp_risk)
-tp2Pct       = input.float(30,  "Close % at TP2",          minval=0, maxval=100, step=5, group=grp_risk, tooltip="Whatever remains closes at TP3.")
-moveBE       = input.bool(true, "Move SL to Entry after TP1", group=grp_risk)
-atrLen       = input.int(14,    "ATR Length",              minval=1,   group=grp_risk)
-atrMult      = input.float(1.0, "Max SL Distance (ATR)",   minval=0.3, step=0.1, group=grp_risk, tooltip="Hard cap on stop distance.")
-minSlAtr     = input.float(0.8, "Min SL Distance (ATR)",   minval=0.1, step=0.1, group=grp_risk, tooltip="Floor so the stop is not too tight to survive noise.")
-slBuffer     = input.float(0.1, "SL Swing Buffer (ATR)",   minval=0.0, step=0.1, group=grp_risk)
+grp_st     = "🏛️ Structure"
+swingLen   = input.int(5, "Swing Length", minval=2, maxval=20, group=grp_st, tooltip="Bars on each side of a pivot. Higher = fewer, more significant swings (less noise).")
+tradeBOS   = input.bool(true, "Trade BOS (continuation) too", group=grp_st, tooltip="Off = only CHOCH (trend-flip) setups.")
+reqFVG     = input.bool(true, "Require Displacement (FVG in the leg)", group=grp_st, tooltip="The break leg must leave a Fair Value Gap, which shows the move was impulsive and not drift.")
+reqSweep   = input.bool(false, "Require Liquidity Sweep before break", group=grp_st, tooltip="Strictest model: price wicks through an old swing (stops taken) and closes back, then breaks structure the other way. Fewer but cleaner setups.")
 
-grp_sig      = "⚡ Signal Filter"
-minConfluence= input.int(2,    "Min Confluence to Enter",  minval=1, maxval=6, group=grp_sig, tooltip="Confirming factors required on top of the trigger. Lower = more entries.")
-fastEntry    = input.bool(true, "Momentum Triggers (displacement / EMA cross / pullback)", group=grp_sig)
-trigWindow   = input.int(3,    "Trigger Valid For (bars)", minval=1, maxval=10, group=grp_sig)
-reqHTF       = input.bool(true, "Require HTF EMA Bias",    group=grp_sig, tooltip="Only buy above / sell below the 200 EMA.")
-useVWAPFilt  = input.bool(true, "VWAP as Filter",          group=grp_sig)
-zoneReq      = input.bool(false, "Buy only Discount / Sell only Premium", group=grp_sig)
-useKZ        = input.bool(false, "Only Signal in Killzones", group=grp_sig)
-londonSess   = input.session("0200-0500", "London Killzone", group=grp_sig)
-nySess       = input.session("0730-1000", "NY Killzone",    group=grp_sig)
-sidewayLen   = input.int(20,    "Sideway Length",           minval=5, group=grp_sig)
-sidewayTh    = input.float(0.6, "Sideway ATR Threshold",   minval=0.1, step=0.1, group=grp_sig)
+grp_f      = "🧭 Filters"
+useHTF     = input.bool(true, "HTF Trend Filter", group=grp_f, tooltip="Only buy when the last closed HTF bar is above its EMA, only sell below. Uses the closed HTF bar (no repaint).")
+htfTF      = input.timeframe("240", "HTF Timeframe", group=grp_f)
+htfLen     = input.int(50, "HTF EMA Length", minval=5, group=grp_f)
+useKZ      = input.bool(false, "Only Enter in Killzones", group=grp_f)
+londonSess = input.session("0200-0500", "London Killzone", group=grp_f)
+nySess     = input.session("0730-1000", "NY Killzone", group=grp_f)
 
-grp_smc      = "🏛️ Structure"
-swingLen     = input.int(3,    "Swing Length",             minval=2, group=grp_smc)
-obLookback   = input.int(20,   "Sweep Lookback",           minval=5, group=grp_smc)
-emaFast      = input.int(9,    "Fast EMA",                 group=grp_smc)
-emaMid       = input.int(21,   "Mid EMA",                  group=grp_smc)
-emaSlow      = input.int(50,   "Slow EMA",                 group=grp_smc)
-ema200Len    = input.int(200,  "HTF Bias EMA",             group=grp_smc)
-rsiLen       = input.int(14,   "RSI Length",               minval=2, group=grp_smc)
+grp_r      = "🎯 Entry / SL / TP"
+entryMode  = input.string("Limit @ OB edge", "Entry Type", options=["Limit @ OB edge", "Limit @ OB 50%", "Confirmation close"], group=grp_r, tooltip="OB edge: most fills. OB 50%: better R:R, fewer fills. Confirmation: enter on the close of a rejection candle inside the zone.")
+minRR      = input.float(1.5, "Min R:R to TP1", minval=0.5, step=0.1, group=grp_r, tooltip="A setup arms only when the first liquidity target pays at least this much.")
+tp2R       = input.float(3.0, "TP2 Fallback (R)", minval=1.0, step=0.25, group=grp_r, tooltip="Used when there is no untaken swing liquidity beyond TP1.")
+tp1Pct     = input.float(50, "Close % at TP1", minval=0, maxval=100, step=5, group=grp_r)
+moveBE     = input.bool(true, "Move SL to Entry after TP1", group=grp_r)
+slBuf      = input.float(0.25, "SL Buffer beyond structure (ATR)", minval=0.0, step=0.05, group=grp_r)
+minSlAtr   = input.float(0.5, "Min SL Distance (ATR)", minval=0.1, step=0.1, group=grp_r, tooltip="Keeps the stop outside normal noise.")
+maxSlAtr   = input.float(3.0, "Max SL Distance (ATR)", minval=0.5, step=0.25, group=grp_r, tooltip="Setups with a wider structural stop are skipped instead of squeezing the stop.")
+expiry     = input.int(30, "Setup Expiry (bars)", minval=3, group=grp_r)
 
-grp_vis      = "👁️ Display"
-showDash     = input.bool(true,  "Dashboard",                group=grp_vis)
-keepTrades   = input.int(3,      "Past Trades Kept on Chart", minval=0, maxval=50, group=grp_vis, tooltip="Older trade boxes are removed to keep the chart clean.")
-showBOS      = input.bool(true,  "BOS / CHOCH",              group=grp_vis)
-showOB       = input.bool(true,  "Active Order Blocks",      group=grp_vis)
-show200      = input.bool(true,  "200 EMA",                  group=grp_vis)
-showEMAs     = input.bool(false, "Fast / Mid / Slow EMAs",   group=grp_vis)
-showVWAP     = input.bool(false, "VWAP",                     group=grp_vis)
-
-grp_pre      = "👀 Pre-Entry Notice"
-showReady    = input.bool(true, "👀 Setup Ready marker",        group=grp_pre, tooltip="Confluence and HTF bias agree and price is close to a trigger (swing break, order block or EMA21 pullback). Get ready — not an entry yet.")
-showLive     = input.bool(true, "⏳ Signal Forming (live bar)", group=grp_pre, tooltip="The live, unclosed bar meets every entry rule. The real BUY/SELL prints only if it still holds at bar close.")
-nearAtr      = input.float(0.5, "Near-Trigger Distance (ATR)", minval=0.1, step=0.1, group=grp_pre, tooltip="How close price must be to a trigger level to show 👀.")
+grp_v      = "👁️ Display"
+showDash   = input.bool(true, "Dashboard", group=grp_v)
+showStruct = input.bool(true, "CHOCH / BOS line of the setup", group=grp_v)
+keepTrades = input.int(3, "Past Trades Kept on Chart", minval=0, maxval=30, group=grp_v)
 
 // ═════════════════════════════════════════════════════════════════════════════
-// CORE CALCS
+// CORE
 // ═════════════════════════════════════════════════════════════════════════════
 
-atrVal   = ta.atr(atrLen)
-emaF     = ta.ema(close, emaFast)
-emaM     = ta.ema(close, emaMid)
-emaS     = ta.ema(close, emaSlow)
-ema200   = ta.ema(close, ema200Len)
-rsiVal   = ta.rsi(close, rsiLen)
-volSMA   = ta.sma(volume, 20)
+atrVal    = ta.atr(14)
+isConfirm = entryMode == "Confirmation close"
+fmt(p)    => str.tostring(p, format.mintick)
+fR(x)     => (x >= 0 ? "+" : "") + str.tostring(x, "#.##") + "R"
 
-// VWAP (session-anchored)
-isNewDay = ta.change(time("D")) != 0
-var float cumVol = 0.0
-var float cumPV  = 0.0
-if isNewDay
-    cumVol := volume
-    cumPV  := close * volume
-else
-    cumVol += volume
-    cumPV  += close * volume
-vwapVal = cumVol > 0 ? cumPV / cumVol : close
+// HTF bias from the last CLOSED higher-timeframe bar (non-repainting pattern)
+[hC, hE] = request.security(syminfo.tickerid, htfTF, [close[1], ta.ema(close, htfLen)[1]], lookahead=barmerge.lookahead_on)
+htfBull  = not useHTF or hC > hE
+htfBear  = not useHTF or hC < hE
 
 inKZ = not na(time(timeframe.period, londonSess)) or not na(time(timeframe.period, nySess))
-
-// Displacement (impulse candle)
-bodySize   = math.abs(close - open)
-avgBody    = ta.sma(bodySize, 14)
-candleRng  = high - low
-isBullDisp = close > open and bodySize > avgBody * 1.8 and close > high - candleRng * 0.25 and volume > volSMA * 1.2
-isBearDisp = close < open and bodySize > avgBody * 1.8 and close < low + candleRng * 0.25 and volume > volSMA * 1.2
-
-// ═════════════════════════════════════════════════════════════════════════════
-// STRUCTURE — BOS (with trend) / CHOCH (trend flip)
-// ═════════════════════════════════════════════════════════════════════════════
-
-swingHigh = ta.pivothigh(high, swingLen, swingLen)
-swingLow  = ta.pivotlow(low,  swingLen, swingLen)
-
-var float lastSH  = na
-var float lastSL  = na
-var int   lastSHi = na
-var int   lastSLi = na
-var int   trend   = 0
-
-if not na(swingHigh)
-    lastSH  := swingHigh
-    lastSHi := bar_index - swingLen
-if not na(swingLow)
-    lastSL  := swingLow
-    lastSLi := bar_index - swingLen
-
-bosBull   = false
-bosBear   = false
-chochBull = false
-chochBear = false
-
-if not na(lastSH) and close > lastSH and close[1] <= lastSH
-    if trend >= 0
-        bosBull := true
-    else
-        chochBull := true
-    trend := 1
-if not na(lastSL) and close < lastSL and close[1] >= lastSL
-    if trend <= 0
-        bosBear := true
-    else
-        chochBear := true
-    trend := -1
-
-// Draw: thin line from the broken swing to the break bar + tiny tag
-var line[]  structLns  = array.new_line()
-var label[] structLbls = array.new_label()
-if showBOS and (bosBull or chochBull)
-    col = chochBull ? color.new(#FFD600, 0) : color.new(#00E676, 30)
-    array.push(structLns, line.new(lastSHi, lastSH, bar_index, lastSH, color=col, width=1, style=line.style_dashed))
-    array.push(structLbls, label.new(math.round((lastSHi + bar_index) / 2), lastSH, chochBull ? "CHOCH" : "BOS", color=color(na), textcolor=col, style=label.style_label_down, size=size.tiny))
-if showBOS and (bosBear or chochBear)
-    col = chochBear ? color.new(#FF9100, 0) : color.new(#FF5252, 30)
-    array.push(structLns, line.new(lastSLi, lastSL, bar_index, lastSL, color=col, width=1, style=line.style_dashed))
-    array.push(structLbls, label.new(math.round((lastSLi + bar_index) / 2), lastSL, chochBear ? "CHOCH" : "BOS", color=color(na), textcolor=col, style=label.style_label_up, size=size.tiny))
-while array.size(structLns) > 4
-    line.delete(array.shift(structLns))
-while array.size(structLbls) > 4
-    label.delete(array.shift(structLbls))
-
-// Premium / discount
-equilibrium = ((not na(lastSH) ? lastSH : high) + (not na(lastSL) ? lastSL : low)) / 2.0
-inDiscount  = close < equilibrium
-inPremium   = close > equilibrium
-
-// ═════════════════════════════════════════════════════════════════════════════
-// ORDER BLOCKS — only the current unmitigated one per side is drawn
-// ═════════════════════════════════════════════════════════════════════════════
-
-var float bullOBTop = na
-var float bullOBBot = na
-var float bearOBTop = na
-var float bearOBBot = na
-var box   bullOBBox = na
-var box   bearOBBox = na
-
-if isBullDisp and close[1] < open[1]
-    bullOBTop := high[1]
-    bullOBBot := low[1]
-    if not na(bullOBBox)
-        box.delete(bullOBBox)
-    bullOBBox := showOB ? box.new(bar_index - 1, bullOBTop, bar_index, bullOBBot, border_color=color.new(#00E676, 60), bgcolor=color.new(#00E676, 90)) : na
-if isBearDisp and close[1] > open[1]
-    bearOBTop := high[1]
-    bearOBBot := low[1]
-    if not na(bearOBBox)
-        box.delete(bearOBBox)
-    bearOBBox := showOB ? box.new(bar_index - 1, bearOBTop, bar_index, bearOBBot, border_color=color.new(#FF5252, 60), bgcolor=color.new(#FF5252, 90)) : na
-
-// Mitigated → remove
-if not na(bullOBBot) and close < bullOBBot
-    bullOBTop := na
-    bullOBBot := na
-    if not na(bullOBBox)
-        box.delete(bullOBBox)
-    bullOBBox := na
-if not na(bearOBTop) and close > bearOBTop
-    bearOBTop := na
-    bearOBBot := na
-    if not na(bearOBBox)
-        box.delete(bearOBBox)
-    bearOBBox := na
-
-if not na(bullOBBox)
-    box.set_right(bullOBBox, bar_index)
-if not na(bearOBBox)
-    box.set_right(bearOBBox, bar_index)
-
-bullOBRetest = not na(bullOBBot) and low <= bullOBTop and low >= bullOBBot and close > bullOBTop and close > open
-bearOBRetest = not na(bearOBTop) and high >= bearOBBot and high <= bearOBTop and close < bearOBBot and close < open
-
-// Liquidity sweeps (trigger only, not drawn)
-recentLow  = ta.lowest(low,  obLookback)
-recentHigh = ta.highest(high, obLookback)
-sweepBull  = low  < recentLow[1]  and close > recentLow[1]  and close > open
-sweepBear  = high > recentHigh[1] and close < recentHigh[1] and close < open
-
-// Sideway filter
-rangePct  = (ta.highest(high, sidewayLen) - ta.lowest(low, sidewayLen)) / close * 100
-isSideway = rangePct < sidewayTh
-
-// ═════════════════════════════════════════════════════════════════════════════
-// SIGNAL ENGINE — trigger + confluence, confirmed bar only (no repaint)
-// ═════════════════════════════════════════════════════════════════════════════
-
-var int lastExitBar = na
-
-emaCrossUp  = ta.crossover(emaF, emaM)
-emaCrossDn  = ta.crossunder(emaF, emaM)
-trigBullNow = chochBull or bosBull or sweepBull or bullOBRetest or (fastEntry and (isBullDisp or emaCrossUp or (trend >= 0 and emaF > emaM and low <= emaM and close > emaF and close > open)))
-trigBearNow = chochBear or bosBear or sweepBear or bearOBRetest or (fastEntry and (isBearDisp or emaCrossDn or (trend <= 0 and emaF < emaM and high >= emaM and close < emaF and close < open)))
-
-bullSince = ta.barssince(trigBullNow)
-bearSince = ta.barssince(trigBearNow)
-trigBull  = bullSince < trigWindow and (na(lastExitBar) or bar_index - bullSince > lastExitBar)
-trigBear  = bearSince < trigWindow and (na(lastExitBar) or bar_index - bearSince > lastExitBar)
-
-cBull_htf = close > ema200
-cBear_htf = close < ema200
-buyConf  = (emaF > emaM and emaM > emaS ? 1 : 0) + (cBull_htf ? 1 : 0) + (rsiVal > rsiVal[3] and rsiVal < 70 ? 1 : 0) + (not useVWAPFilt or close > vwapVal ? 1 : 0) + (not zoneReq or inDiscount ? 1 : 0) + (trend >= 0 ? 1 : 0)
-sellConf = (emaF < emaM and emaM < emaS ? 1 : 0) + (cBear_htf ? 1 : 0) + (rsiVal < rsiVal[3] and rsiVal > 30 ? 1 : 0) + (not useVWAPFilt or close < vwapVal ? 1 : 0) + (not zoneReq or inPremium ? 1 : 0) + (trend <= 0 ? 1 : 0)
-
 kzOK = not useKZ or inKZ
 
-buySignal  = barstate.isconfirmed and trigBull and buyConf  >= minConfluence and (not reqHTF or cBull_htf) and not isSideway and kzOK
-sellSignal = barstate.isconfirmed and trigBear and sellConf >= minConfluence and (not reqHTF or cBear_htf) and not isSideway and kzOK
-strongBuy  = buySignal  and buyConf  >= minConfluence + 2
-strongSell = sellSignal and sellConf >= minConfluence + 2
-
-// SL: swing stop, clamped between min and max ATR distance
-slLongSwing  = not na(lastSL) ? lastSL - atrVal * slBuffer : close - atrVal * atrMult
-slLong       = math.min(close - atrVal * minSlAtr, math.max(close - atrVal * atrMult, slLongSwing))
-slShortSwing = not na(lastSH) ? lastSH + atrVal * slBuffer : close + atrVal * atrMult
-slShort      = math.max(close + atrVal * minSlAtr, math.min(close + atrVal * atrMult, slShortSwing))
-
-// ═════════════════════════════════════════════════════════════════════════════
-// TRADE STATE
-// ═════════════════════════════════════════════════════════════════════════════
-
-var float entryPrice = na
-var float slPrice    = na
-var float riskDist   = na
-var float tp1Price   = na
-var float tp2Price   = na
-var float tp3Price   = na
-var int   stage      = 0
-var float remaining  = 1.0
-var float tradeR     = 0.0
-var int   dirPos     = 0      // 1 long, -1 short, 0 flat
-var int   winCount   = 0
-var int   lossCount  = 0
-var float totalR     = 0.0
-
-// ── Trade visuals ──
+C_BUY   = color.new(#00C853, 0)
+C_SELL  = color.new(#FF5252, 0)
 C_ENTRY = color.new(#2196F3, 0)
 C_SL    = color.new(#FF5252, 0)
 C_TP    = color.new(#00E676, 0)
-EXT     = 8   // bars the active trade extends to the right of the last bar
+C_MUTED = color.new(#78909C, 0)
+EXT     = 8   // bars the live setup/trade extends past the last bar
 
+// ═════════════════════════════════════════════════════════════════════════════
+// LIQUIDITY POOLS — untaken swing highs / lows, and sweep detection
+// ═════════════════════════════════════════════════════════════════════════════
+
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low,  swingLen, swingLen)
+
+var float[] hiPools      = array.new_float()
+var float[] loPools      = array.new_float()
+var int     bullSweepBar = na   // sell-side liquidity wicked and rejected
+var int     bearSweepBar = na   // buy-side liquidity wicked and rejected
+
+if array.size(loPools) > 0
+    for i = array.size(loPools) - 1 to 0
+        lvl = array.get(loPools, i)
+        if low < lvl
+            if close > lvl
+                bullSweepBar := bar_index
+            array.remove(loPools, i)
+if array.size(hiPools) > 0
+    for i = array.size(hiPools) - 1 to 0
+        lvl = array.get(hiPools, i)
+        if high > lvl
+            if close < lvl
+                bearSweepBar := bar_index
+            array.remove(hiPools, i)
+
+if not na(ph)
+    array.push(hiPools, ph)
+    if array.size(hiPools) > 40
+        array.shift(hiPools)
+if not na(pl)
+    array.push(loPools, pl)
+    if array.size(loPools) > 40
+        array.shift(loPools)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// MARKET STRUCTURE — each swing can be broken once, on a closed bar
+// ═════════════════════════════════════════════════════════════════════════════
+
+var float shLvl  = na
+var int   shBar  = na
+var bool  shLive = false
+var float slLvl  = na
+var int   slBar  = na
+var bool  slLive = false
+var int   trend  = 0
+
+if not na(ph)
+    shLvl  := ph
+    shBar  := bar_index - swingLen
+    shLive := true
+if not na(pl)
+    slLvl  := pl
+    slBar  := bar_index - swingLen
+    slLive := true
+
+bool bullBrk = barstate.isconfirmed and shLive and close > shLvl
+bool bearBrk = barstate.isconfirmed and slLive and close < slLvl
+if bullBrk and bearBrk
+    shLive  := false
+    slLive  := false
+    bullBrk := close > open
+    bearBrk := not bullBrk
+
+prevTrend = trend
+if bullBrk
+    shLive := false
+    trend  := 1
+if bearBrk
+    slLive := false
+    trend  := -1
+brkDir = bullBrk ? 1 : bearBrk ? -1 : 0
+
+// ═════════════════════════════════════════════════════════════════════════════
+// STATE
+// ═════════════════════════════════════════════════════════════════════════════
+
+// Pending setup
+var int   setDir   = 0
+var int   setBar   = na
+var bool  setChoch = false
+var bool  setArmed = false
+var bool  touched  = false
+var float zTop     = na
+var float zBot     = na
+var float setEntry = na
+var float setSL    = na
+var float legExt   = na   // impulse extreme = TP1 liquidity; extends until filled
+var box   zoneBox  = na
+var line  zoneEnt  = na
+var label pendTag  = na
+var line  brkLn    = na
+var label brkLbl   = na
+
+// Open trade
+var int   dirPos       = 0
+var int   entryBar     = na
+var bool  entryAtClose = false
+var float entryPx      = na
+var float stopPx       = na
+var float riskDist     = na
+var float tp1Px        = na
+var float tp2Px        = na
+var int   stage        = 0
+var float remaining    = 1.0
+var float tradeR       = 0.0
+
+// Stats
+var int   wins      = 0
+var int   losses    = 0
+var int   scratches = 0
+var float grossWin  = 0.0
+var float grossLoss = 0.0
+var float netR      = 0.0
+
+// Trade drawings
 var box   tpZone = na
 var box   slZone = na
 var line  entLn  = na
 var line  slLn   = na
 var line  tp1Ln  = na
 var line  tp2Ln  = na
-var line  tp3Ln  = na
 var label entTag = na
 var label slTag  = na
 var label tp1Tag = na
 var label tp2Tag = na
-var label tp3Tag = na
 
 var box[]   histBoxes = array.new_box()
 var line[]  histLines = array.new_line()
 var label[] histLbls  = array.new_label()
-
-fmt(p) => str.tostring(p, format.mintick)
 
 f_tag(y, txt, col) =>
     label.new(bar_index + EXT, y, txt, color=col, textcolor=color.white, style=label.style_label_left, size=size.small)
@@ -291,237 +218,347 @@ f_trim() =>
         box.delete(array.shift(histBoxes))
     while array.size(histLines) > keepTrades * 5
         line.delete(array.shift(histLines))
-    while array.size(histLbls) > keepTrades * 4
+    while array.size(histLbls) > keepTrades * 5
         label.delete(array.shift(histLbls))
 
-w1 = tp1Pct / 100.0
-w2 = math.min(tp2Pct, 100.0 - tp1Pct) / 100.0
+f_delPending(box bx, line ln, label tg, line bl, label bb) =>
+    if not na(bx)
+        box.delete(bx)
+    if not na(ln)
+        line.delete(ln)
+    if not na(tg)
+        label.delete(tg)
+    if not na(bl)
+        line.delete(bl)
+    if not na(bb)
+        label.delete(bb)
 
-// ── Exits (SL checked first: if SL and TP both touched in one bar, assume the worst) ──
+f_armMsg(d, entry, sl, tp, zt, zb) =>
+    side = d == 1 ? "🟡 BUY" : "🟡 SELL"
+    isConfirm ? side + " zone armed " + fmt(zb) + "–" + fmt(zt) + " | wait for rejection close | TP1 " + fmt(tp) : side + " LIMIT " + fmt(entry) + " | SL " + fmt(sl) + " | TP1 " + fmt(tp) + " (" + str.tostring(math.abs(tp - entry) / math.abs(entry - sl), "#.#") + "R)"
+
+w1 = tp1Pct / 100.0
+
+bool evArmedL = false
+bool evArmedS = false
+bool evFillL  = false
+bool evFillS  = false
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. PENDING SETUP — fill / cancel / extend
+// ═════════════════════════════════════════════════════════════════════════════
+
+if setDir != 0 and dirPos == 0
+    d      = setDir
+    biasOK = d == 1 ? htfBull : htfBear
+    bool  doFill   = false
+    bool  doCancel = false
+    float fillPx   = na
+
+    if not isConfirm
+        // Limit order: price must trade through the entry level
+        hitEntry = d == 1 ? low <= setEntry : high >= setEntry
+        if hitEntry
+            if setArmed and biasOK and kzOK
+                fillPx := d == 1 ? math.min(setEntry, open) : math.max(setEntry, open)   // gap → fill at open
+                doFill := d * (fillPx - setSL) > 0
+            doCancel := not doFill   // zone was tagged without a valid entry → setup used up
+    else if barstate.isconfirmed
+        if d == 1 ? low <= zTop : high >= zBot
+            touched := true
+        if touched
+            far = d == 1 ? zBot : zTop
+            if d * (close - far) < 0
+                doCancel := true   // closed through the zone → OB failed
+            else if setArmed and d * (close - open) > 0 and biasOK and kzOK
+                slC = d == 1 ? math.min(setSL, close - minSlAtr * atrVal) : math.max(setSL, close + minSlAtr * atrVal)
+                if d * (legExt - close) >= minRR * d * (close - slC)
+                    doFill := true
+                    fillPx := close
+
+    if not doFill and not doCancel
+        if bar_index - setBar > expiry or not biasOK or (d == 1 ? low <= setSL : high >= setSL)
+            doCancel := true
+
+    if not doFill and not doCancel
+        // Impulse still running → TP1 liquidity moves with it
+        legExt := d == 1 ? math.max(legExt, high) : math.min(legExt, low)
+        if not setArmed and d * (legExt - setEntry) >= minRR * d * (setEntry - setSL)
+            setArmed := true
+            evArmedL := d == 1
+            evArmedS := d == -1
+            alert(f_armMsg(d, setEntry, setSL, legExt, zTop, zBot), alert.freq_once_per_bar_close)
+
+    if doCancel
+        f_delPending(zoneBox, zoneEnt, pendTag, brkLn, brkLbl)
+        setDir := 0
+
+    if doFill
+        dirPos       := d
+        entryBar     := bar_index
+        entryAtClose := isConfirm
+        entryPx      := fillPx
+        stopPx       := isConfirm ? (d == 1 ? math.min(setSL, fillPx - minSlAtr * atrVal) : math.max(setSL, fillPx + minSlAtr * atrVal)) : setSL
+        riskDist     := d * (entryPx - stopPx)
+        tp1Px        := legExt
+        // TP2: nearest untaken swing liquidity beyond TP1, else R-multiple fallback
+        float   liq   = na
+        float[] pools = d == 1 ? hiPools : loPools
+        if array.size(pools) > 0
+            for k = 0 to array.size(pools) - 1
+                lvl = array.get(pools, k)
+                if d * (lvl - tp1Px) >= riskDist * 0.5 and d * (lvl - entryPx) <= riskDist * 8
+                    if na(liq) or d * (liq - lvl) > 0
+                        liq := lvl
+        r1     = d * (tp1Px - entryPx) / riskDist
+        tp2Px := na(liq) ? entryPx + d * riskDist * math.max(tp2R, r1 + 1.0) : liq
+        stage     := 0
+        remaining := 1.0
+        tradeR    := 0.0
+        evFillL   := d == 1
+        evFillS   := d == -1
+
+        r2 = d * (tp2Px - entryPx) / riskDist
+        alert((d == 1 ? "🟢 BUY " : "🔴 SELL ") + fmt(entryPx) + " | SL " + fmt(stopPx) + " | TP1 " + fmt(tp1Px) + " (" + str.tostring(r1, "#.#") + "R) | TP2 " + fmt(tp2Px) + " (" + str.tostring(r2, "#.#") + "R)", alert.freq_once_per_bar)
+
+        // Setup drawings → trade drawings (keep the break line as context)
+        f_delPending(zoneBox, zoneEnt, pendTag, na, na)
+        if not na(brkLn)
+            array.push(histLines, brkLn)
+        if not na(brkLbl)
+            array.push(histLbls, brkLbl)
+        brkLn  := na
+        brkLbl := na
+        setDir := 0
+
+        tpZone := box.new(bar_index, tp2Px, bar_index + EXT, entryPx, border_color=color(na), bgcolor=color.new(#00E676, 88))
+        slZone := box.new(bar_index, entryPx, bar_index + EXT, stopPx, border_color=color(na), bgcolor=color.new(#FF5252, 85))
+        entLn  := f_hline(entryPx, C_ENTRY, line.style_solid, 2)
+        slLn   := f_hline(stopPx,  C_SL,    line.style_solid, 2)
+        tp1Ln  := f_hline(tp1Px,   color.new(#00E676, 40), line.style_dashed, 1)
+        tp2Ln  := f_hline(tp2Px,   C_TP,    line.style_solid, 2)
+        entTag := f_tag(entryPx, "ENTRY " + fmt(entryPx), C_ENTRY)
+        slTag  := f_tag(stopPx,  "SL " + fmt(stopPx) + "  -1R", C_SL)
+        tp1Tag := f_tag(tp1Px,   "TP1 " + fmt(tp1Px) + "  " + str.tostring(r1, "#.#") + "R", color.new(#00C853, 30))
+        tp2Tag := f_tag(tp2Px,   "TP2 " + fmt(tp2Px) + "  " + str.tostring(r2, "#.#") + "R", color.new(#00C853, 0))
+        sigY = d == 1 ? low - atrVal * 0.3 : high + atrVal * 0.3
+        array.push(histLbls, label.new(bar_index, sigY, d == 1 ? "BUY" : "SELL", color=d == 1 ? C_BUY : C_SELL, textcolor=color.white, style=d == 1 ? label.style_label_up : label.style_label_down, size=size.small))
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. TRADE MANAGEMENT — SL first when SL and TP share a bar (worst case)
+// ═════════════════════════════════════════════════════════════════════════════
+
 if dirPos != 0
     d      = dirPos
-    slHit  = d == 1 ? low  <= slPrice  : high >= slPrice
-    hit1   = d == 1 ? high >= tp1Price : low  <= tp1Price
-    hit2   = d == 1 ? high >= tp2Price : low  <= tp2Price
-    hit3   = d == 1 ? high >= tp3Price : low  <= tp3Price
+    canTP  = bar_index > entryBar   // no TP on the fill bar: intrabar order is unknown
+    slHit  = (canTP or not entryAtClose) and (d == 1 ? low <= stopPx : high >= stopPx)
+    hit1   = canTP and (d == 1 ? high >= tp1Px : low <= tp1Px)
+    hit2   = canTP and (d == 1 ? high >= tp2Px : low <= tp2Px)
     tpSty  = d == 1 ? label.style_label_down : label.style_label_up
     slSty  = d == 1 ? label.style_label_up   : label.style_label_down
     side   = d == 1 ? "Long" : "Short"
     closed = false
 
     if slHit
-        rSL = d * (slPrice - entryPrice) / riskDist
-        tradeR   += remaining * rSL
+        rSL        = d * (stopPx - entryPx) / riskDist
+        tradeR    += remaining * rSL
         remaining := 0.0
         closed    := true
-        alert(side + " SL hit " + fmt(slPrice), alert.freq_once_per_bar)
-        array.push(histLbls, label.new(bar_index, slPrice, rSL < -0.01 ? "SL" : "BE", color=rSL < -0.01 ? C_SL : color.new(#78909C, 0), textcolor=color.white, style=slSty, size=size.tiny))
+        alert(side + (rSL < -0.01 ? " SL hit " : " closed at BE ") + fmt(stopPx), alert.freq_once_per_bar)
+        array.push(histLbls, label.new(bar_index, stopPx, rSL < -0.01 ? "SL" : "BE", color=rSL < -0.01 ? C_SL : C_MUTED, textcolor=color.white, style=slSty, size=size.tiny))
     else
         if stage < 1 and hit1
-            tradeR   += w1 * tp1R
+            tradeR    += w1 * d * (tp1Px - entryPx) / riskDist
             remaining -= w1
             stage     := 1
-            label.set_text(tp1Tag, "TP1 ✓ " + fmt(tp1Price))
+            label.set_text(tp1Tag, "TP1 ✓ " + fmt(tp1Px))
             if moveBE
-                slPrice := entryPrice
-                line.set_y1(slLn, slPrice)
-                line.set_y2(slLn, slPrice)
-                label.set_y(slTag, slPrice)
-                label.set_text(slTag, "SL → BE " + fmt(slPrice))
-            alert(side + " TP1 hit " + fmt(tp1Price), alert.freq_once_per_bar)
-            array.push(histLbls, label.new(bar_index, tp1Price, "TP1", color=C_TP, textcolor=color.black, style=tpSty, size=size.tiny))
-        if stage < 2 and hit2
-            tradeR   += w2 * tp2R
-            remaining -= w2
-            stage     := 2
-            label.set_text(tp2Tag, "TP2 ✓ " + fmt(tp2Price))
-            alert(side + " TP2 hit " + fmt(tp2Price), alert.freq_once_per_bar)
-            array.push(histLbls, label.new(bar_index, tp2Price, "TP2", color=C_TP, textcolor=color.black, style=tpSty, size=size.tiny))
-        if hit3
-            tradeR   += remaining * tp3R
+                stopPx := entryPx
+                line.set_y1(slLn, stopPx)
+                line.set_y2(slLn, stopPx)
+                label.set_y(slTag, stopPx)
+                label.set_text(slTag, "SL → BE " + fmt(stopPx))
+            alert(side + " TP1 hit " + fmt(tp1Px), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp1Px, "TP1", color=C_TP, textcolor=color.black, style=tpSty, size=size.tiny))
+            if remaining <= 0.0001
+                closed := true
+        if not closed and stage >= 1 and hit2
+            tradeR    += remaining * d * (tp2Px - entryPx) / riskDist
             remaining := 0.0
             closed    := true
-            alert(side + " TP3 hit " + fmt(tp3Price), alert.freq_once_per_bar)
-            array.push(histLbls, label.new(bar_index, tp3Price, "TP3", color=C_TP, textcolor=color.black, style=tpSty, size=size.tiny))
+            alert(side + " TP2 hit " + fmt(tp2Px), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp2Px, "TP2", color=C_TP, textcolor=color.black, style=tpSty, size=size.tiny))
 
     if closed
-        totalR += tradeR
+        netR += tradeR
         if tradeR > 0.01
-            winCount += 1
+            wins     += 1
+            grossWin += tradeR
         else if tradeR < -0.01
-            lossCount += 1
-        lastExitBar := bar_index
-        // Freeze the trade's drawings at the exit bar and move them to history
+            losses    += 1
+            grossLoss -= tradeR
+        else
+            scratches += 1
         box.set_right(tpZone, bar_index)
         box.set_right(slZone, bar_index)
-        for ln in array.from(entLn, slLn, tp1Ln, tp2Ln, tp3Ln)
+        for ln in array.from(entLn, slLn, tp1Ln, tp2Ln)
             line.set_x2(ln, bar_index)
             array.push(histLines, ln)
         array.push(histBoxes, tpZone)
         array.push(histBoxes, slZone)
-        // Price tags are only for the live trade
-        for t in array.from(entTag, slTag, tp1Tag, tp2Tag, tp3Tag)
+        for t in array.from(entTag, slTag, tp1Tag, tp2Tag)
             label.delete(t)
         f_trim()
-        dirPos := 0
-        stage := 0
+        dirPos    := 0
+        stage     := 0
         remaining := 1.0
-        tradeR := 0.0
+        tradeR    := 0.0
 
-// ── Entries ──
-canEnter = (na(lastExitBar) or bar_index > lastExitBar) and dirPos == 0
-goLong   = buySignal  and canEnter
-goShort  = sellSignal and canEnter and not goLong
+// ═════════════════════════════════════════════════════════════════════════════
+// 3. NEW SETUP on a structure break (only when flat)
+// ═════════════════════════════════════════════════════════════════════════════
 
-if goLong or goShort
-    d          = goLong ? 1 : -1
-    entryPrice := close
-    slPrice    := d == 1 ? slLong : slShort
-    riskDist   := math.abs(close - slPrice)
-    tp1Price   := close + d * riskDist * tp1R
-    tp2Price   := close + d * riskDist * tp2R
-    tp3Price   := close + d * riskDist * tp3R
-    stage      := 0
-    remaining  := 1.0
-    tradeR     := 0.0
-    dirPos     := d
-    strong     = d == 1 ? strongBuy : strongSell
-    conf       = d == 1 ? buyConf : sellConf
-    sideTxt    = d == 1 ? "BUY" : "SELL"
+if brkDir != 0 and dirPos == 0
+    // Structure changed → any older pending setup is stale
+    if setDir != 0
+        f_delPending(zoneBox, zoneEnt, pendTag, brkLn, brkLbl)
+        setDir := 0
 
-    alert((d == 1 ? "🟢 " : "🔴 ") + sideTxt + " " + fmt(close) + " | SL " + fmt(slPrice) + " | TP1 " + fmt(tp1Price) + " | TP2 " + fmt(tp2Price) + " | TP3 " + fmt(tp3Price) + " (conf " + str.tostring(conf) + "/6)", alert.freq_once_per_bar)
+    d        = brkDir
+    isChoch  = prevTrend == -d
+    biasOK   = d == 1 ? htfBull : htfBear
+    swingBar = d == 1 ? shBar : slBar
+    swingLvl = d == 1 ? shLvl : slLvl
 
-    // Zones: green = reward to TP3, red = risk to SL
-    tpZone := box.new(bar_index, tp3Price, bar_index + EXT, entryPrice, border_color=color(na), bgcolor=color.new(#00E676, 88))
-    slZone := box.new(bar_index, entryPrice, bar_index + EXT, slPrice, border_color=color(na), bgcolor=color.new(#FF5252, 85))
+    if (isChoch or tradeBOS) and biasOK
+        n = math.min(bar_index - swingBar, 200)
+        // Leg origin: the extreme between the broken swing and the break
+        float o0   = d == 1 ? low : high
+        int   off0 = 0
+        for i = 0 to n
+            v = d == 1 ? low[i] : high[i]
+            if d * (o0 - v) > 0
+                o0   := v
+                off0 := i
+        // Impulse extreme from the origin to now
+        float ext = d == 1 ? high : low
+        for i = 0 to off0
+            v = d == 1 ? high[i] : low[i]
+            if d * (v - ext) > 0
+                ext := v
+        // Displacement: a Fair Value Gap inside the leg
+        bool fvg = false
+        if off0 >= 2
+            for j = 0 to off0 - 2
+                if (d == 1 and low[j] > high[j + 2]) or (d == -1 and high[j] < low[j + 2])
+                    fvg := true
+                    break
 
-    entLn := f_hline(entryPrice, C_ENTRY, line.style_solid, 2)
-    slLn  := f_hline(slPrice,    C_SL,    line.style_solid, 2)
-    tp1Ln := f_hline(tp1Price,   color.new(#00E676, 40), line.style_dashed, 1)
-    tp2Ln := f_hline(tp2Price,   color.new(#00E676, 40), line.style_dashed, 1)
-    tp3Ln := f_hline(tp3Price,   C_TP,    line.style_solid, 2)
+        obNear   = d == 1 ? high[off0] : low[off0]   // order block = origin candle
+        mid      = (o0 + ext) / 2
+        entryLvl = entryMode == "Limit @ OB 50%" ? (obNear + o0) / 2 : obNear
+        stopLvl  = d == 1 ? math.min(o0 - slBuf * atrVal, entryLvl - minSlAtr * atrVal) : math.max(o0 + slBuf * atrVal, entryLvl + minSlAtr * atrVal)
+        risk     = d * (entryLvl - stopLvl)
+        sweepBar = d == 1 ? bullSweepBar : bearSweepBar
+        sweptOK  = not reqSweep or (not na(sweepBar) and sweepBar >= swingBar)
+        discOK   = d * (mid - entryLvl) >= 0   // long in discount / short in premium of the leg
 
-    entTag := f_tag(entryPrice, "ENTRY " + fmt(entryPrice), C_ENTRY)
-    slTag  := f_tag(slPrice,    "SL " + fmt(slPrice) + "  -1R", C_SL)
-    tp1Tag := f_tag(tp1Price,   "TP1 " + fmt(tp1Price) + "  " + str.tostring(tp1R, "#.##") + "R", color.new(#00C853, 30))
-    tp2Tag := f_tag(tp2Price,   "TP2 " + fmt(tp2Price) + "  " + str.tostring(tp2R, "#.##") + "R", color.new(#00C853, 30))
-    tp3Tag := f_tag(tp3Price,   "TP3 " + fmt(tp3Price) + "  " + str.tostring(tp3R, "#.##") + "R", color.new(#00C853, 0))
+        if (fvg or not reqFVG) and sweptOK and discOK and risk > 0 and risk <= maxSlAtr * atrVal
+            setDir   := d
+            setBar   := bar_index
+            setChoch := isChoch
+            zTop     := math.max(obNear, o0)
+            zBot     := math.min(obNear, o0)
+            setEntry := entryLvl
+            setSL    := stopLvl
+            legExt   := ext
+            touched  := false
+            setArmed := d * (ext - entryLvl) >= minRR * risk
 
-    // Signal marker on the entry bar
-    sigY   = d == 1 ? low - atrVal * 0.3 : high + atrVal * 0.3
-    array.push(histLbls, label.new(bar_index, sigY, (strong ? "⚡⚡ " : "⚡ ") + sideTxt, color=d == 1 ? color.new(#00C853, 0) : color.new(#D50000, 0), textcolor=color.white, style=d == 1 ? label.style_label_up : label.style_label_down, size=size.small))
+            col      = d == 1 ? C_BUY : C_SELL
+            zoneBox := box.new(bar_index - off0, zTop, bar_index + EXT, zBot, border_color=color.new(col, 50), border_style=line.style_dashed, bgcolor=color.new(col, 85))
+            zoneEnt := isConfirm ? na : line.new(bar_index - off0, entryLvl, bar_index + EXT, entryLvl, color=color.new(C_ENTRY, 30), style=line.style_dashed, width=1)
+            pendTag := label.new(bar_index + EXT, entryLvl, "", color=col, textcolor=color.white, style=label.style_label_left, size=size.small)
+            if showStruct
+                brkLn  := line.new(swingBar, swingLvl, bar_index, swingLvl, color=color.new(col, 30), style=line.style_dashed, width=1)
+                brkLbl := label.new(math.round((swingBar + bar_index) / 2), swingLvl, isChoch ? "CHOCH" : "BOS", color=color(na), textcolor=col, style=d == 1 ? label.style_label_down : label.style_label_up, size=size.tiny)
 
-// ── Keep the live trade extended to the current bar ──
+            if setArmed
+                evArmedL := d == 1
+                evArmedS := d == -1
+                alert(f_armMsg(d, setEntry, setSL, legExt, zTop, zBot), alert.freq_once_per_bar_close)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 4. KEEP LIVE DRAWINGS AT THE RIGHT EDGE
+// ═════════════════════════════════════════════════════════════════════════════
+
+if setDir != 0
+    col  = setDir == 1 ? C_BUY : C_SELL
+    side = setDir == 1 ? "BUY" : "SELL"
+    rr   = setDir * (legExt - setEntry) / (setDir * (setEntry - setSL))
+    box.set_right(zoneBox, bar_index + EXT)
+    box.set_bgcolor(zoneBox, setArmed ? color.new(col, 85) : color.new(#78909C, 90))
+    box.set_border_color(zoneBox, setArmed ? color.new(col, 50) : color.new(#78909C, 70))
+    if not na(zoneEnt)
+        line.set_x2(zoneEnt, bar_index + EXT)
+    label.set_x(pendTag, bar_index + EXT)
+    label.set_color(pendTag, setArmed ? col : color.new(#78909C, 30))
+    label.set_text(pendTag, not setArmed ? side + " zone · R:R " + str.tostring(rr, "#.#") + " (need " + str.tostring(minRR, "#.#") + ")" : isConfirm ? side + " ZONE · wait rejection close" : side + " LIMIT " + fmt(setEntry) + "  SL " + fmt(setSL) + "  " + str.tostring(rr, "#.#") + "R")
+
 if dirPos != 0
     box.set_right(tpZone, bar_index + EXT)
     box.set_right(slZone, bar_index + EXT)
-    for ln in array.from(entLn, slLn, tp1Ln, tp2Ln, tp3Ln)
+    for ln in array.from(entLn, slLn, tp1Ln, tp2Ln)
         line.set_x2(ln, bar_index + EXT)
-    for t in array.from(entTag, slTag, tp1Tag, tp2Tag, tp3Tag)
+    for t in array.from(entTag, slTag, tp1Tag, tp2Tag)
         label.set_x(t, bar_index + EXT)
 
 // ═════════════════════════════════════════════════════════════════════════════
-// PRE-ENTRY NOTICE
-//   👀 Setup Ready   — bias aligned + price near a trigger (closed bar, no repaint)
-//   ⏳ Signal Forming — live bar currently meets all entry rules (confirms at close)
+// ALERTS / DATA WINDOW
 // ═════════════════════════════════════════════════════════════════════════════
 
-flatOK   = dirPos == 0 and (na(lastExitBar) or bar_index > lastExitBar)
-nearDist = atrVal * nearAtr
+alertcondition(evArmedL, "BUY setup armed",  "🟡 SMC BUY setup armed — place limit")
+alertcondition(evArmedS, "SELL setup armed", "🟡 SMC SELL setup armed — place limit")
+alertcondition(evFillL,  "BUY entry",        "🟢 SMC BUY entry")
+alertcondition(evFillS,  "SELL entry",       "🔴 SMC SELL entry")
 
-biasBull = buyConf  >= minConfluence and (not reqHTF or cBull_htf) and not isSideway and kzOK
-biasBear = sellConf >= minConfluence and (not reqHTF or cBear_htf) and not isSideway and kzOK
-
-// Price approaching a trigger, but it has not fired yet
-nearBrkBull = not na(lastSH) and close < lastSH and lastSH - close <= nearDist
-nearBrkBear = not na(lastSL) and close > lastSL and close - lastSL <= nearDist
-nearOBBull  = not na(bullOBTop) and low > bullOBTop and low - bullOBTop <= nearDist
-nearOBBear  = not na(bearOBBot) and high < bearOBBot and bearOBBot - high <= nearDist
-nearPBBull  = fastEntry and trend >= 0 and emaF > emaM and low > emaM and low - emaM <= nearDist
-nearPBBear  = fastEntry and trend <= 0 and emaF < emaM and high < emaM and emaM - high <= nearDist
-
-readyBull = barstate.isconfirmed and flatOK and not goLong and not goShort and biasBull and (nearBrkBull or nearOBBull or nearPBBull)
-readyBear = barstate.isconfirmed and flatOK and not goLong and not goShort and biasBear and (nearBrkBear or nearOBBear or nearPBBear)
-newReadyBull = readyBull and not readyBull[1]
-newReadyBear = readyBear and not readyBear[1] and not newReadyBull
-
-f_why(brk, ob, pb, isBull) =>
-    brk ? (isBull ? "near swing high break" : "near swing low break") : ob ? "approaching order block" : pb ? "pullback to EMA21" : ""
-
-var label[] readyLbls = array.new_label()
-if showReady and newReadyBull
-    why = f_why(nearBrkBull, nearOBBull, nearPBBull, true)
-    array.push(readyLbls, label.new(bar_index, low - atrVal * 0.3, "👀", color=color.new(#FFD600, 75), textcolor=#FFD600, style=label.style_label_up, size=size.small, tooltip="BUY setup ready — " + why + " (conf " + str.tostring(buyConf) + "/6). Wait for the BUY signal."))
-    alert("👀 BUY setup ready (" + why + ") " + fmt(close), alert.freq_once_per_bar_close)
-if showReady and newReadyBear
-    why = f_why(nearBrkBear, nearOBBear, nearPBBear, false)
-    array.push(readyLbls, label.new(bar_index, high + atrVal * 0.3, "👀", color=color.new(#FFD600, 75), textcolor=#FFD600, style=label.style_label_down, size=size.small, tooltip="SELL setup ready — " + why + " (conf " + str.tostring(sellConf) + "/6). Wait for the SELL signal."))
-    alert("👀 SELL setup ready (" + why + ") " + fmt(close), alert.freq_once_per_bar_close)
-while array.size(readyLbls) > 6
-    label.delete(array.shift(readyLbls))
-
-// Live bar: same rules as the entry, minus the bar-close confirmation
-formBull = not barstate.isconfirmed and flatOK and trigBull and buyConf >= minConfluence and (not reqHTF or cBull_htf) and not isSideway and kzOK
-formBear = not barstate.isconfirmed and flatOK and trigBear and sellConf >= minConfluence and (not reqHTF or cBear_htf) and not isSideway and kzOK and not formBull
-
-var label liveLbl = na
-if barstate.islast
-    if not na(liveLbl)
-        label.delete(liveLbl)
-    liveLbl := na
-    if showLive and formBull
-        liveLbl := label.new(bar_index, low - atrVal * 0.6, "⏳ BUY forming", color=color.new(#00C853, 60), textcolor=color.white, style=label.style_label_up, size=size.small, tooltip="Entry rules are met right now. BUY prints only if they still hold at bar close.")
-    if showLive and formBear
-        liveLbl := label.new(bar_index, high + atrVal * 0.6, "⏳ SELL forming", color=color.new(#D50000, 60), textcolor=color.white, style=label.style_label_down, size=size.small, tooltip="Entry rules are met right now. SELL prints only if they still hold at bar close.")
-
-alertcondition(newReadyBull, "BUY setup ready",  "👀 SMC BUY setup ready")
-alertcondition(newReadyBear, "SELL setup ready", "👀 SMC SELL setup ready")
+plot(dirPos, "Position", display=display.data_window)
 
 // ═════════════════════════════════════════════════════════════════════════════
-// PLOTS
+// DASHBOARD — only what matters
 // ═════════════════════════════════════════════════════════════════════════════
 
-plot(show200  ? ema200  : na, "EMA 200",  color=color.new(#B388FF, 30), linewidth=2)
-plot(showEMAs ? emaF    : na, "EMA Fast", color=color.new(#00E5FF, 40), linewidth=1)
-plot(showEMAs ? emaM    : na, "EMA Mid",  color=color.new(#FFAB40, 40), linewidth=1)
-plot(showEMAs ? emaS    : na, "EMA Slow", color=color.new(#FF4081, 40), linewidth=1)
-plot(showVWAP ? vwapVal : na, "VWAP",     color=color.new(#E040FB, 30), linewidth=1)
-
-alertcondition(buySignal,  "Buy Signal",  "SMC BUY signal")
-alertcondition(sellSignal, "Sell Signal", "SMC SELL signal")
-alertcondition(strongBuy,  "Strong Buy",  "SMC STRONG BUY")
-alertcondition(strongSell, "Strong Sell", "SMC STRONG SELL")
-
-// ═════════════════════════════════════════════════════════════════════════════
-// DASHBOARD — compact
-// ═════════════════════════════════════════════════════════════════════════════
-
-var table dash = table.new(position.bottom_right, 2, 8, bgcolor=color.new(#0A0A1A, 5), border_width=1, border_color=color.new(#1A1A3A, 0), frame_width=1, frame_color=color.new(#00E5FF, 50))
+var table dash = table.new(position.bottom_right, 2, 7, bgcolor=color.new(#0A0A1A, 5), border_width=1, border_color=color.new(#1A1A3A, 0), frame_width=1, frame_color=color.new(#00E5FF, 50))
 
 f_row(r, k, v, vc) =>
-    table.cell(dash, 0, r, k, text_color=color.new(#78909C, 0), text_size=size.small, text_halign=text.align_left)
+    table.cell(dash, 0, r, k, text_color=C_MUTED, text_size=size.small, text_halign=text.align_left)
     table.cell(dash, 1, r, v, text_color=vc, text_size=size.small, text_halign=text.align_right)
 
 if showDash and barstate.islast
-    table.clear(dash, 0, 0, 1, 7)
-    trendTxt = (trend == 1 ? "BULL ▲" : trend == -1 ? "BEAR ▼" : "—") + " / " + (close > ema200 ? "HTF BULL" : "HTF BEAR")
-    f_row(0, "Trend", trendTxt, trend == 1 ? C_TP : trend == -1 ? C_SL : color.gray)
+    table.clear(dash, 0, 0, 1, 6)
 
-    rdyB   = barstate.isconfirmed ? readyBull : readyBull[1]
-    rdyS   = barstate.isconfirmed ? readyBear : readyBear[1]
-    sigTxt = formBull ? "⏳ BUY FORMING" : formBear ? "⏳ SELL FORMING" : rdyB ? "👀 BUY READY" : rdyS ? "👀 SELL READY" : isSideway ? "RANGE — WAIT" : "WAIT"
-    sigCol = formBull or rdyB ? C_TP : formBear or rdyS ? C_SL : color.gray
-    posTxt = dirPos == 1 ? "LONG" : dirPos == -1 ? "SHORT" : sigTxt
-    f_row(1, "Position", posTxt, dirPos == 1 ? C_TP : dirPos == -1 ? C_SL : sigCol)
+    biasTxt = not useHTF ? "OFF" : hC > hE ? "BULL ▲" : hC < hE ? "BEAR ▼" : "—"
+    f_row(0, "HTF Bias", biasTxt, not useHTF ? C_MUTED : hC > hE ? C_TP : C_SL)
+
+    string statTxt = "Waiting for setup"
+    color  statCol = C_MUTED
+    if dirPos != 0
+        pnl     = tradeR + remaining * dirPos * (close - entryPx) / riskDist
+        statTxt := (dirPos == 1 ? "LONG " : "SHORT ") + fR(pnl)
+        statCol := pnl >= 0 ? C_TP : C_SL
+    else if setDir != 0
+        side    = setDir == 1 ? "BUY" : "SELL"
+        statTxt := not setArmed ? side + " zone (R:R low)" : isConfirm ? side + " zone · wait confirm" : side + " limit " + fmt(setEntry)
+        statCol := not setArmed ? C_MUTED : setDir == 1 ? C_BUY : C_SELL
+    f_row(1, "Status", statTxt, statCol)
+
+    decided = wins + losses
+    winRate = decided > 0 ? wins * 100.0 / decided : 0.0
+    f_row(2, "Win rate", decided > 0 ? str.tostring(winRate, "#") + "%  (" + str.tostring(wins) + "W " + str.tostring(losses) + "L " + str.tostring(scratches) + "BE)" : "—", decided == 0 ? C_MUTED : winRate >= 50 ? C_TP : C_SL)
+    pf = grossLoss > 0 ? grossWin / grossLoss : na
+    f_row(3, "Net", fR(netR) + (na(pf) ? "" : "  ·  PF " + str.tostring(pf, "#.##")), netR >= 0 ? C_TP : C_SL)
 
     if dirPos != 0
-        pnl = tradeR + remaining * dirPos * (close - entryPrice) / riskDist
-        f_row(2, "Entry", fmt(entryPrice), C_ENTRY)
-        f_row(3, "Stop", fmt(slPrice) + (stage >= 1 and moveBE ? " (BE)" : ""), C_SL)
-        f_row(4, "Targets", fmt(tp1Price) + " / " + fmt(tp2Price) + " / " + fmt(tp3Price), C_TP)
-        f_row(5, "Open P&L", str.tostring(pnl, "#.##") + "R", pnl >= 0 ? C_TP : C_SL)
-
-    totalTrades = winCount + lossCount
-    winRate     = totalTrades > 0 ? winCount * 100.0 / totalTrades : 0.0
-    f_row(6, "Win %", totalTrades > 0 ? str.tostring(winRate, "#") + "%  (" + str.tostring(totalTrades) + " trades)" : "—", winRate >= 50 ? C_TP : C_SL)
-    f_row(7, "Total", str.tostring(totalR, "#.##") + "R", totalR >= 0 ? C_TP : C_SL)
+        f_row(4, "Entry", fmt(entryPx), C_ENTRY)
+        f_row(5, "Stop", fmt(stopPx) + (stage >= 1 and moveBE ? " (BE)" : ""), C_SL)
+        f_row(6, "TP1 / TP2", fmt(tp1Px) + " / " + fmt(tp2Px), C_TP)
