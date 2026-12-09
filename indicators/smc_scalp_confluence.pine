@@ -681,7 +681,7 @@ plot(dirPos, "Position", display=display.data_window)
 // DASHBOARD
 // ═════════════════════════════════════════════════════════════════════════════
 
-var table dash = table.new(position.bottom_right, 2, 10, bgcolor=cPanel, border_width=1, border_color=color.new(cMute, 70), frame_width=1, frame_color=color.new(cGold, 40))
+var table dash = table.new(position.top_right, 2, 10, bgcolor=cPanel, border_width=1, border_color=color.new(cMute, 70), frame_width=1, frame_color=color.new(cGold, 40))
 
 f_row(r, k, v, vc) =>
     table.cell(dash, 0, r, k, text_color=cMute, text_size=size.small, text_halign=text.align_left)
