@@ -1,0 +1,446 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0
+// Fast Scalp v1.1 — clean chart: signals + Entry / SL / TP only
+//@version=5
+indicator("Fast Scalp GOLD v1.1", overlay=true, max_lines_count=500, max_boxes_count=500, max_labels_count=500, max_bars_back=500)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// INPUTS
+// ═════════════════════════════════════════════════════════════════════════════
+
+grp_gen   = "⚙️ General"
+lockGold  = input.bool(true, "Gold Only (XAUUSD / GOLD / GC / MGC)", group=grp_gen, tooltip="When on, no signals are produced on non-gold symbols.")
+atrLen    = input.int(14, "ATR Length", minval=1,      group=grp_gen)
+
+grp_trig  = "🚀 Entry Triggers (any one fires a signal)"
+useST     = input.bool(true, "Supertrend Flip",                  group=grp_trig)
+useCross  = input.bool(false, "EMA Fast/Mid Cross (lagging, off by default)", group=grp_trig)
+usePB     = input.bool(true, "EMA Pullback Bounce",              group=grp_trig)
+useBrk    = input.bool(true, "Momentum Breakout",                group=grp_trig)
+brkLen    = input.int(6, "Breakout Lookback (bars)", minval=3,  group=grp_trig, tooltip="Shorter = breakouts trigger sooner.")
+trigWin   = input.int(2,  "Trigger Valid For (bars)", minval=1, maxval=10, group=grp_trig, tooltip="1 = enter only on the trigger bar. Higher lets filters catch up.")
+
+grp_trend = "📉 Trend & Filters"
+emaFast   = input.int(9,   "Fast EMA",  group=grp_trend)
+emaMid    = input.int(21,  "Mid EMA",   group=grp_trend)
+emaSlow   = input.int(50,  "Slow EMA",  group=grp_trend)
+emaTrend  = input.int(100, "Trend EMA", group=grp_trend)
+stLen     = input.int(7,   "Supertrend ATR Length", minval=1, group=grp_trend)
+stMult    = input.float(1.5, "Supertrend Multiplier", minval=0.5, step=0.1, group=grp_trend, tooltip="Lower = flips sooner (earlier entries, more noise).")
+reqTrend  = input.bool(false, "Trade only with Trend EMA (slow, off = earlier entries)", group=grp_trend)
+reqST     = input.bool(true, "Require Supertrend agreement",    group=grp_trend)
+useRSI    = input.bool(true, "RSI momentum side (>50 buy / <50 sell)", group=grp_trend)
+rsiLen    = input.int(14, "RSI Length", minval=2, group=grp_trend)
+rsiMax    = input.float(80, "RSI Extreme Cap", minval=60, maxval=95, group=grp_trend, tooltip="Skip buys above this RSI and sells below (100 - this).")
+useADX    = input.bool(true, "Require ADX strength (skip chop)", group=grp_trend)
+adxMin    = input.float(16, "ADX Minimum", minval=5, group=grp_trend)
+
+grp_qual  = "🛡️ Quality (fewer stop-outs)"
+htfFilter = input.bool(true, "Higher-timeframe trend agreement", group=grp_qual, tooltip="Buy only if the higher timeframe closed above its EMA, sell only if below. Uses the last closed HTF bar (no repaint).")
+htfTf     = input.timeframe("15", "Higher Timeframe", group=grp_qual)
+htfEmaLen = input.int(21, "HTF EMA Length", minval=5, group=grp_qual)
+minSpread = input.float(0.1, "Min EMA9-EMA50 Gap (ATR)", minval=0.0, step=0.05, group=grp_qual, tooltip="Skips flat, tangled EMAs (range/chop).")
+chaseMax  = input.float(2.0, "Max Distance from EMA21 (ATR)", minval=0.3, step=0.1, group=grp_qual, tooltip="No chasing: skip entries when price is already stretched away from the 21 EMA.")
+closeStr  = input.float(0.4, "Signal Candle Close Strength", minval=0.0, maxval=1.0, step=0.05, group=grp_qual, tooltip="Buy candle must close in the top part of its range (0.4 = upper 60%); sell mirrored.")
+coolBars  = input.int(2, "Cooldown Bars After a Loss", minval=0, group=grp_qual, tooltip="After 2 losses in a row the cooldown is 4x longer.")
+
+grp_risk  = "🎯 Risk (SL 1R / TP 1-2-3)"
+slLook    = input.int(8, "SL Swing Lookback (bars)", minval=1, group=grp_risk)
+slBuffer  = input.float(0.15, "SL Buffer (ATR)",      minval=0.0, step=0.05, group=grp_risk)
+minSlAtr  = input.float(1.0, "Min SL Distance (ATR)", minval=0.1, step=0.1, group=grp_risk, tooltip="Stops tighter than ~1 ATR get hit by normal gold noise.")
+maxSlAtr  = input.float(1.6, "Max SL Distance (ATR)", minval=0.2, step=0.1, group=grp_risk)
+minSlPts  = input.float(2.0, "Min SL Distance (price $)", minval=0.0, step=0.1, group=grp_risk, tooltip="Gold floor in price units (1.0 = $1) so the stop survives spread and noise.")
+maxSlPts  = input.float(10.0, "Max SL Distance (price $, 0 = off)", minval=0.0, step=0.5, group=grp_risk, tooltip="Gold hard cap in price units.")
+tp1R      = input.float(0.8, "TP1 (R multiple)", minval=0.1, step=0.25, group=grp_risk, tooltip="Close to entry so a first win is banked often; SL then moves to break-even.")
+tp2R      = input.float(1.8, "TP2 (R multiple)", minval=0.1, step=0.25, group=grp_risk)
+tp3R      = input.float(3.0, "TP3 (R multiple)", minval=0.1, step=0.25, group=grp_risk)
+tp1Pct    = input.float(50, "Close % at TP1", minval=0, maxval=100, step=5, group=grp_risk)
+tp2Pct    = input.float(30, "Close % at TP2", minval=0, maxval=100, step=5, group=grp_risk, tooltip="Remainder closes at TP3.")
+moveBE    = input.bool(true, "Move SL to Entry after TP1", group=grp_risk)
+
+grp_sess  = "🕐 Gold Session"
+useSess   = input.bool(true, "Only trade London + NY hours", group=grp_sess, tooltip="Gold is thin and choppy in the Asian session. Times are UTC.")
+sessStr   = input.session("0700-2000", "Active Session (UTC)", group=grp_sess)
+
+grp_vis    = "👁️ Display"
+showDash   = input.bool(true,  "Dashboard",                 group=grp_vis)
+keepTrades = input.int(3,      "Past Trades Kept on Chart", minval=0, maxval=50, group=grp_vis, tooltip="Older trade boxes are removed to keep the chart clean.")
+showST     = input.bool(true,  "Supertrend",                group=grp_vis)
+showEMA21  = input.bool(true,  "Mid EMA (21)",              group=grp_vis)
+showEMAs   = input.bool(false, "Fast / Slow EMAs",          group=grp_vis)
+
+grp_pre    = "👀 Pre-Entry Notice"
+showReady  = input.bool(true,  "👀 Setup Ready marker",     group=grp_pre, tooltip="Trend filters agree and price is close to a trigger (EMA21 pullback, breakout level or Supertrend flip). Get ready — not an entry yet.")
+showLive   = input.bool(true,  "⏳ Signal Forming (live bar)", group=grp_pre, tooltip="The live, unclosed bar meets every entry rule. The real BUY/SELL prints only if it still holds at bar close.")
+nearAtr    = input.float(0.5,  "Near-Trigger Distance (ATR)", minval=0.1, step=0.1, group=grp_pre, tooltip="How close price must be to a trigger level to show 👀.")
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PALETTE — green/red for direction only, gold accent, grey/white for the rest
+// ═════════════════════════════════════════════════════════════════════════════
+
+color cBull  = #26A69A
+color cBear  = #EF5350
+color cGold  = #FFB300
+color cMute  = #787B86
+color cPanel = #131722
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CORE CALCS
+// ═════════════════════════════════════════════════════════════════════════════
+
+isGold  = str.contains(syminfo.ticker, "XAU") or str.contains(syminfo.ticker, "GOLD") or syminfo.root == "GC" or syminfo.root == "MGC"
+goldOK  = not lockGold or isGold
+inSess  = not na(time(timeframe.period, sessStr, "UTC"))
+sessOK  = not useSess or inSess
+
+atrVal  = ta.atr(atrLen)
+emaF    = ta.ema(close, emaFast)
+emaM    = ta.ema(close, emaMid)
+emaS    = ta.ema(close, emaSlow)
+emaT    = ta.ema(close, emaTrend)
+rsiVal  = ta.rsi(close, rsiLen)
+[stLine, stDir] = ta.supertrend(stMult, stLen)
+[diP, diM, adxVal] = ta.dmi(14, 14)
+
+body    = math.abs(close - open)
+avgBody = ta.sma(body, 14)
+hiPrev  = ta.highest(high, brkLen)[1]
+loPrev  = ta.lowest(low,  brkLen)[1]
+crossUp = ta.crossover(emaF, emaM)
+crossDn = ta.crossunder(emaF, emaM)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TRIGGERS — all evaluated on the closed bar
+// ═════════════════════════════════════════════════════════════════════════════
+
+stUp = useST and stDir < 0 and stDir[1] > 0
+stDn = useST and stDir > 0 and stDir[1] < 0
+
+pbBull = usePB and emaF > emaM and emaM > emaS and low <= emaM and close > emaF and close > open
+pbBear = usePB and emaF < emaM and emaM < emaS and high >= emaM and close < emaF and close < open
+
+brkBull = useBrk and close > hiPrev and close > open and body > avgBody * 1.2
+brkBear = useBrk and close < loPrev and close < open and body > avgBody * 1.2
+
+trigBullNow = stUp or (useCross and crossUp) or pbBull or brkBull
+trigBearNow = stDn or (useCross and crossDn) or pbBear or brkBear
+
+var int lastExitBar = na
+var int lossStreak  = 0
+
+// A trigger stays live for trigWin bars but never from before the last exit (no instant re-entry on a stale trigger)
+bullSince = ta.barssince(trigBullNow)
+bearSince = ta.barssince(trigBearNow)
+trigBull  = bullSince < trigWin and (na(lastExitBar) or bar_index - bullSince > lastExitBar)
+trigBear  = bearSince < trigWin and (na(lastExitBar) or bar_index - bearSince > lastExitBar)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// FILTERS + SIGNAL
+// ═════════════════════════════════════════════════════════════════════════════
+
+adxOK    = not useADX or adxVal > adxMin
+htfBull  = request.security(syminfo.tickerid, htfTf, close[1] > ta.ema(close, htfEmaLen)[1], lookahead=barmerge.lookahead_on)
+htfBear  = request.security(syminfo.tickerid, htfTf, close[1] < ta.ema(close, htfEmaLen)[1], lookahead=barmerge.lookahead_on)
+rngPos   = (close - low) / math.max(high - low, syminfo.mintick)
+gapOK    = math.abs(emaF - emaS) > atrVal * minSpread
+coolLen  = lossStreak >= 2 ? coolBars * 4 : lossStreak == 1 ? coolBars : 0
+coolOK   = na(lastExitBar) or bar_index - lastExitBar > coolLen
+
+qBull    = gapOK and coolOK and close - emaM <= atrVal * chaseMax and rngPos >= closeStr and (not htfFilter or htfBull)
+qBear    = gapOK and coolOK and emaM - close <= atrVal * chaseMax and rngPos <= 1.0 - closeStr and (not htfFilter or htfBear)
+okBull   = qBull and (not reqTrend or close > emaT) and (not reqST or stDir < 0) and (not useRSI or (rsiVal > 50 and rsiVal < rsiMax)) and adxOK
+okBear   = qBear and (not reqTrend or close < emaT) and (not reqST or stDir > 0) and (not useRSI or (rsiVal < 50 and rsiVal > 100 - rsiMax)) and adxOK
+
+buySignal  = barstate.isconfirmed and goldOK and sessOK and trigBull and okBull
+sellSignal = barstate.isconfirmed and goldOK and sessOK and trigBear and okBear
+
+// SL: recent swing, clamped between min and max distance (ATR-based, with gold price-unit floor/cap)
+slMinDist = math.max(atrVal * minSlAtr, minSlPts)
+slMaxDist = maxSlPts > 0 ? math.max(math.min(atrVal * maxSlAtr, maxSlPts), slMinDist) : math.max(atrVal * maxSlAtr, slMinDist)
+slLongSwing  = ta.lowest(low, slLook)  - atrVal * slBuffer
+slShortSwing = ta.highest(high, slLook) + atrVal * slBuffer
+slLong  = math.min(close - slMinDist, math.max(close - slMaxDist, slLongSwing))
+slShort = math.max(close + slMinDist, math.min(close + slMaxDist, slShortSwing))
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+// TRADE STATE
+// ═════════════════════════════════════════════════════════════════════════════
+
+var float entryPrice = na
+var float slPrice    = na
+var float riskDist   = na
+var float tp1Price   = na
+var float tp2Price   = na
+var float tp3Price   = na
+var int   stage      = 0
+var float remaining  = 1.0
+var float tradeR     = 0.0
+var int   dirPos     = 0      // 1 long, -1 short, 0 flat
+var int   winCount   = 0
+var int   lossCount  = 0
+var float totalR     = 0.0
+
+// ── Trade visuals ──
+color cEntry = #2196F3
+EXT          = 8   // bars the live trade extends to the right of the last bar
+
+var box   tpZone = na
+var box   slZone = na
+var line  entLn  = na
+var line  slLn   = na
+var line  tp1Ln  = na
+var line  tp2Ln  = na
+var line  tp3Ln  = na
+var label entTag = na
+var label slTag  = na
+var label tp1Tag = na
+var label tp2Tag = na
+var label tp3Tag = na
+
+var box[]   histBoxes = array.new_box()
+var line[]  histLines = array.new_line()
+var label[] histLbls  = array.new_label()
+
+fmt(p) => str.tostring(p, format.mintick)
+
+f_tag(y, txt, col, tc) =>
+    label.new(bar_index + EXT, y, txt, color=col, textcolor=tc, style=label.style_label_left, size=size.small)
+
+f_hline(y, col, sty, w) =>
+    line.new(bar_index, y, bar_index + EXT, y, color=col, width=w, style=sty)
+
+f_trim() =>
+    while array.size(histBoxes) > keepTrades * 2
+        box.delete(array.shift(histBoxes))
+    while array.size(histLines) > keepTrades * 5
+        line.delete(array.shift(histLines))
+    while array.size(histLbls) > keepTrades * 4
+        label.delete(array.shift(histLbls))
+
+w1 = tp1Pct / 100.0
+w2 = math.min(tp2Pct, 100.0 - tp1Pct) / 100.0
+
+// ── Exits (SL checked first: if SL and TP both touched in one bar, assume the worst) ──
+if dirPos != 0
+    d      = dirPos
+    side   = d == 1 ? "Long" : "Short"
+    slHit  = d == 1 ? low  <= slPrice  : high >= slPrice
+    hit1   = d == 1 ? high >= tp1Price : low  <= tp1Price
+    hit2   = d == 1 ? high >= tp2Price : low  <= tp2Price
+    hit3   = d == 1 ? high >= tp3Price : low  <= tp3Price
+    slSty  = d == 1 ? label.style_label_up   : label.style_label_down
+    tpSty  = d == 1 ? label.style_label_down : label.style_label_up
+    closed = false
+
+    if slHit
+        rSL = d * (slPrice - entryPrice) / riskDist
+        tradeR   += remaining * rSL
+        remaining := 0.0
+        closed    := true
+        alert(side + " SL hit " + fmt(slPrice), alert.freq_once_per_bar)
+        array.push(histLbls, label.new(bar_index, slPrice, rSL < -0.01 ? "SL" : "BE", color=rSL < -0.01 ? cBear : cMute, textcolor=color.white, style=slSty, size=size.tiny))
+    else
+        if stage < 1 and hit1
+            tradeR   += w1 * tp1R
+            remaining -= w1
+            stage     := 1
+            label.set_text(tp1Tag, "TP1 ✓ " + fmt(tp1Price))
+            if moveBE
+                slPrice := entryPrice
+                line.set_y1(slLn, slPrice)
+                line.set_y2(slLn, slPrice)
+                label.set_y(slTag, slPrice)
+                label.set_text(slTag, "SL → BE " + fmt(slPrice))
+            alert(side + " TP1 hit " + fmt(tp1Price), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp1Price, "TP1", color=cBull, textcolor=color.white, style=tpSty, size=size.tiny))
+        if stage < 2 and hit2
+            tradeR   += w2 * tp2R
+            remaining -= w2
+            stage     := 2
+            label.set_text(tp2Tag, "TP2 ✓ " + fmt(tp2Price))
+            alert(side + " TP2 hit " + fmt(tp2Price), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp2Price, "TP2", color=cBull, textcolor=color.white, style=tpSty, size=size.tiny))
+        if hit3
+            tradeR   += remaining * tp3R
+            remaining := 0.0
+            closed    := true
+            alert(side + " TP3 hit " + fmt(tp3Price), alert.freq_once_per_bar)
+            array.push(histLbls, label.new(bar_index, tp3Price, "TP3", color=cBull, textcolor=color.white, style=tpSty, size=size.tiny))
+
+    if closed
+        totalR += tradeR
+        if tradeR > 0.01
+            winCount += 1
+            lossStreak := 0
+        else if tradeR < -0.01
+            lossCount += 1
+            lossStreak += 1
+        lastExitBar := bar_index
+        // Freeze the trade's drawings at the exit bar and move them to history
+        box.set_right(tpZone, bar_index)
+        box.set_right(slZone, bar_index)
+        for ln in array.from(entLn, slLn, tp1Ln, tp2Ln, tp3Ln)
+            line.set_x2(ln, bar_index)
+            array.push(histLines, ln)
+        array.push(histBoxes, tpZone)
+        array.push(histBoxes, slZone)
+        // Price tags are only for the live trade
+        for t in array.from(entTag, slTag, tp1Tag, tp2Tag, tp3Tag)
+            label.delete(t)
+        f_trim()
+        dirPos    := 0
+        stage     := 0
+        remaining := 1.0
+        tradeR    := 0.0
+
+// ── Entries (not on the same bar as an exit) ──
+canEnter = (na(lastExitBar) or bar_index > lastExitBar) and dirPos == 0
+goLong   = buySignal  and canEnter
+goShort  = sellSignal and canEnter and not goLong
+
+if goLong or goShort
+    d          = goLong ? 1 : -1
+    entryPrice := close
+    slPrice    := d == 1 ? slLong : slShort
+    riskDist   := math.abs(close - slPrice)
+    tp1Price   := close + d * riskDist * tp1R
+    tp2Price   := close + d * riskDist * tp2R
+    tp3Price   := close + d * riskDist * tp3R
+    stage      := 0
+    remaining  := 1.0
+    tradeR     := 0.0
+    dirPos     := d
+    sideTxt    = d == 1 ? "BUY" : "SELL"
+
+    alert((d == 1 ? "🟢 " : "🔴 ") + sideTxt + " " + fmt(close) + " | SL " + fmt(slPrice) + " | TP1 " + fmt(tp1Price) + " | TP2 " + fmt(tp2Price) + " | TP3 " + fmt(tp3Price), alert.freq_once_per_bar)
+
+    // Zones: green = reward to TP3, red = risk to SL
+    tpZone := box.new(bar_index, tp3Price, bar_index + EXT, entryPrice, border_color=color(na), bgcolor=color.new(cBull, 88))
+    slZone := box.new(bar_index, entryPrice, bar_index + EXT, slPrice, border_color=color(na), bgcolor=color.new(cBear, 85))
+
+    entLn := f_hline(entryPrice, cEntry, line.style_solid, 2)
+    slLn  := f_hline(slPrice,    cBear,  line.style_solid, 2)
+    tp1Ln := f_hline(tp1Price,   color.new(cBull, 40), line.style_dashed, 1)
+    tp2Ln := f_hline(tp2Price,   color.new(cBull, 40), line.style_dashed, 1)
+    tp3Ln := f_hline(tp3Price,   cBull,  line.style_solid, 2)
+
+    entTag := f_tag(entryPrice, "ENTRY " + fmt(entryPrice), cEntry, color.white)
+    slTag  := f_tag(slPrice,    "SL " + fmt(slPrice) + "  -1R", cBear, color.white)
+    tp1Tag := f_tag(tp1Price,   "TP1 " + fmt(tp1Price) + "  " + str.tostring(tp1R, "#.##") + "R", color.new(cBull, 30), color.white)
+    tp2Tag := f_tag(tp2Price,   "TP2 " + fmt(tp2Price) + "  " + str.tostring(tp2R, "#.##") + "R", color.new(cBull, 30), color.white)
+    tp3Tag := f_tag(tp3Price,   "TP3 " + fmt(tp3Price) + "  " + str.tostring(tp3R, "#.##") + "R", cBull, color.white)
+
+    // Signal marker on the entry bar
+    sigY = d == 1 ? low - atrVal * 0.3 : high + atrVal * 0.3
+    array.push(histLbls, label.new(bar_index, sigY, sideTxt, color=d == 1 ? cBull : cBear, textcolor=color.white, style=d == 1 ? label.style_label_up : label.style_label_down, size=size.small))
+
+// ── Keep the live trade extended to the current bar ──
+if dirPos != 0
+    box.set_right(tpZone, bar_index + EXT)
+    box.set_right(slZone, bar_index + EXT)
+    for ln in array.from(entLn, slLn, tp1Ln, tp2Ln, tp3Ln)
+        line.set_x2(ln, bar_index + EXT)
+    for t in array.from(entTag, slTag, tp1Tag, tp2Tag, tp3Tag)
+        label.set_x(t, bar_index + EXT)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PRE-ENTRY NOTICE
+//   👀 Setup Ready   — filters aligned + price near a trigger (closed bar, no repaint)
+//   ⏳ Signal Forming — live bar currently meets all entry rules (confirms at close)
+// ═════════════════════════════════════════════════════════════════════════════
+
+flatOK   = dirPos == 0 and (na(lastExitBar) or bar_index > lastExitBar)
+nearDist = atrVal * nearAtr
+
+// Bias without the Supertrend requirement (so an upcoming ST flip can be flagged)
+coreBull = goldOK and sessOK and coolOK and gapOK and adxOK and (not htfFilter or htfBull) and (not reqTrend or close > emaT) and (not useRSI or (rsiVal > 50 and rsiVal < rsiMax))
+coreBear = goldOK and sessOK and coolOK and gapOK and adxOK and (not htfFilter or htfBear) and (not reqTrend or close < emaT) and (not useRSI or (rsiVal < 50 and rsiVal > 100 - rsiMax))
+biasBull = coreBull and (not reqST or stDir < 0)
+biasBear = coreBear and (not reqST or stDir > 0)
+
+// Price approaching a trigger, but it has not fired yet
+nearPBBull  = usePB  and emaF > emaM and emaM > emaS and low > emaM and low - emaM <= nearDist
+nearPBBear  = usePB  and emaF < emaM and emaM < emaS and high < emaM and emaM - high <= nearDist
+nearBrkBull = useBrk and close < hiPrev and hiPrev - close <= nearDist
+nearBrkBear = useBrk and close > loPrev and close - loPrev <= nearDist
+nearSTBull  = useST  and stDir > 0 and stLine - close <= nearDist
+nearSTBear  = useST  and stDir < 0 and close - stLine <= nearDist
+
+readyBull = barstate.isconfirmed and flatOK and not goLong and not goShort and ((biasBull and (nearPBBull or nearBrkBull)) or (coreBull and nearSTBull))
+readyBear = barstate.isconfirmed and flatOK and not goLong and not goShort and ((biasBear and (nearPBBear or nearBrkBear)) or (coreBear and nearSTBear))
+newReadyBull = readyBull and not readyBull[1]
+newReadyBear = readyBear and not readyBear[1] and not newReadyBull
+
+f_why(pb, brk, st) =>
+    pb ? "pullback to EMA21" : brk ? "near breakout level" : st ? "Supertrend about to flip" : ""
+
+var label[] readyLbls = array.new_label()
+if showReady and newReadyBull
+    array.push(readyLbls, label.new(bar_index, low - atrVal * 0.3, "👀", color=color.new(cGold, 75), textcolor=cGold, style=label.style_label_up, size=size.small, tooltip="BUY setup ready — " + f_why(nearPBBull, nearBrkBull, nearSTBull) + ". Wait for the BUY signal."))
+    alert("👀 BUY setup ready (" + f_why(nearPBBull, nearBrkBull, nearSTBull) + ") " + fmt(close), alert.freq_once_per_bar_close)
+if showReady and newReadyBear
+    array.push(readyLbls, label.new(bar_index, high + atrVal * 0.3, "👀", color=color.new(cGold, 75), textcolor=cGold, style=label.style_label_down, size=size.small, tooltip="SELL setup ready — " + f_why(nearPBBear, nearBrkBear, nearSTBear) + ". Wait for the SELL signal."))
+    alert("👀 SELL setup ready (" + f_why(nearPBBear, nearBrkBear, nearSTBear) + ") " + fmt(close), alert.freq_once_per_bar_close)
+while array.size(readyLbls) > 6
+    label.delete(array.shift(readyLbls))
+
+// Live bar: same rules as the entry, minus the bar-close confirmation
+formBull = not barstate.isconfirmed and flatOK and goldOK and sessOK and trigBull and okBull
+formBear = not barstate.isconfirmed and flatOK and goldOK and sessOK and trigBear and okBear and not formBull
+
+var label liveLbl = na
+if barstate.islast
+    if not na(liveLbl)
+        label.delete(liveLbl)
+    liveLbl := na
+    if showLive and formBull
+        liveLbl := label.new(bar_index, low - atrVal * 0.6, "⏳ BUY forming", color=color.new(cBull, 60), textcolor=color.white, style=label.style_label_up, size=size.small, tooltip="Entry rules are met right now. BUY prints only if they still hold at bar close.")
+    if showLive and formBear
+        liveLbl := label.new(bar_index, high + atrVal * 0.6, "⏳ SELL forming", color=color.new(cBear, 60), textcolor=color.white, style=label.style_label_down, size=size.small, tooltip="Entry rules are met right now. SELL prints only if they still hold at bar close.")
+
+alertcondition(newReadyBull, "Fast Scalp BUY setup ready",  "👀 Fast Scalp BUY setup ready")
+alertcondition(newReadyBear, "Fast Scalp SELL setup ready", "👀 Fast Scalp SELL setup ready")
+alertcondition(goLong,  "Fast Scalp BUY",  "Fast Scalp BUY signal")
+alertcondition(goShort, "Fast Scalp SELL", "Fast Scalp SELL signal")
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PLOTS
+// ═════════════════════════════════════════════════════════════════════════════
+
+plot(showST    ? stLine : na, "Supertrend", color=stDir < 0 ? color.new(cBull, 30) : color.new(cBear, 30), linewidth=1, style=plot.style_linebr)
+plot(showEMA21 ? emaM   : na, "EMA Mid",    color=color.new(cGold, 30), linewidth=1)
+plot(showEMAs  ? emaF   : na, "EMA Fast",   color=color.new(cMute, 50), linewidth=1)
+plot(showEMAs  ? emaS   : na, "EMA Slow",   color=color.new(cMute, 30), linewidth=1)
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DASHBOARD — compact
+// ═════════════════════════════════════════════════════════════════════════════
+
+var table dash = table.new(position.bottom_right, 2, 8, bgcolor=cPanel, border_width=1, border_color=color.new(cMute, 70), frame_width=1, frame_color=color.new(cGold, 40))
+
+f_row(r, k, v, vc) =>
+    table.cell(dash, 0, r, k, text_color=cMute, text_size=size.small, text_halign=text.align_left)
+    table.cell(dash, 1, r, v, text_color=vc, text_size=size.small, text_halign=text.align_right)
+
+if showDash and barstate.islast
+    table.clear(dash, 0, 0, 1, 7)
+    f_row(0, "Trend", (stDir < 0 ? "ST BULL" : "ST BEAR") + " / " + (htfBull ? "HTF BULL" : htfBear ? "HTF BEAR" : "HTF —"), stDir < 0 ? cBull : cBear)
+
+    rdyB    = barstate.isconfirmed ? readyBull : readyBull[1]
+    rdyS    = barstate.isconfirmed ? readyBear : readyBear[1]
+    idleTxt = not goldOK ? "NOT GOLD — OFF" : not sessOK ? "OFF-HOURS" : not coolOK ? "COOLDOWN" : formBull ? "⏳ BUY FORMING" : formBear ? "⏳ SELL FORMING" : rdyB ? "👀 BUY READY" : rdyS ? "👀 SELL READY" : "WAIT"
+    idleCol = formBull or rdyB ? cBull : formBear or rdyS ? cBear : cMute
+    posTxt  = dirPos == 1 ? "LONG" : dirPos == -1 ? "SHORT" : idleTxt
+    f_row(1, "Position", posTxt, dirPos == 1 ? cBull : dirPos == -1 ? cBear : idleCol)
+
+    if dirPos != 0
+        pnl = tradeR + remaining * dirPos * (close - entryPrice) / riskDist
+        f_row(2, "Entry", fmt(entryPrice), cEntry)
+        f_row(3, "Stop", fmt(slPrice) + (stage >= 1 and moveBE ? " (BE)" : ""), cBear)
+        f_row(4, "Targets", fmt(tp1Price) + " / " + fmt(tp2Price) + " / " + fmt(tp3Price), cBull)
+        f_row(5, "Open P&L", str.tostring(pnl, "#.##") + "R", pnl >= 0 ? cBull : cBear)
+
+    totalTrades = winCount + lossCount
+    winRate     = totalTrades > 0 ? winCount * 100.0 / totalTrades : 0.0
+    f_row(6, "Win %", totalTrades > 0 ? str.tostring(winRate, "#") + "%  (" + str.tostring(totalTrades) + " trades)" : "—", winRate >= 50 ? cBull : cBear)
+    f_row(7, "Total", str.tostring(totalR, "#.##") + "R", totalR >= 0 ? cBull : cBear)
