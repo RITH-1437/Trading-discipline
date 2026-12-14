@@ -52,11 +52,12 @@ entryAt    = input.string("FVG edge", "Entry Level", options=["FVG edge", "FVG 5
 expiry     = input.int(30, "Setup Expiry (bars)", minval=1, group=grp_e, tooltip="Bars after the MSS to wait for the FVG retrace.")
 maxTrade   = input.int(150, "Max Trade Length (bars)", minval=5, group=grp_e)
 showDash   = input.bool(true, "Show Stats Dashboard", group=grp_e)
+showFunnel = input.bool(true, "Show Setup Funnel in Dashboard", group=grp_e, tooltip="Counts where setups drop out (no FVG, HTF trend, premium/discount, expiry, ...) so you can see which filter limits entries.")
 tpCol      = input.color(color.new(#089981, 80), "TP Zone", inline="rr", group=grp_e)
 slCol      = input.color(color.new(#f23645, 80), "SL Zone", inline="rr", group=grp_e)
 
 grp_x      = "🧭 Filters"
-useHTF     = input.bool(true, "HTF Trend Filter", group=grp_x, tooltip="Longs only when the last CLOSED bar of the Higher Timeframe is above its EMA, shorts only below (no repaint).")
+useHTF     = input.bool(true, "HTF Trend Filter", group=grp_x, tooltip="Longs only when the last CLOSED bar of the Higher Timeframe is above its EMA, shorts only below (no repaint). Setups whose leg starts inside an HTF OB are exempt: that is the reversal the model trades.")
 htfEmaLen  = input.int(50, "HTF EMA Length", minval=5, group=grp_x)
 usePD      = input.bool(true, "Premium / Discount Filter", group=grp_x, tooltip="Longs only when the entry sits in the lower half (discount) of the MSS leg, shorts only in the upper half (premium).")
 useKZ      = input.bool(false, "Only Enter in Killzones", group=grp_x, tooltip="A retrace outside the killzones cancels the setup.")
@@ -462,6 +463,19 @@ bool  armS    = false
 float armLvl  = na
 float armSL   = na
 
+// Setup funnel: where candidates drop out
+var int fCand  = 0   // MSS (or BOS, if enabled) candidates
+var int fNoFvg = 0
+var int fHTF   = 0
+var int fPD    = 0
+var int fArm   = 0
+var int fRepl  = 0   // replaced by a newer setup / cancelled by an opposite MSS
+var int fExp   = 0
+var int fBusy  = 0
+var int fKZ    = 0
+var int fSL    = 0
+var int fEnt   = 0
+
 // Bullish break of the last internal swing high
 if conf and not sPHBroken and not na(sPH) and close > sPH
     sPHBroken := true
@@ -486,7 +500,15 @@ if conf and not sPHBroken and not na(sPH) and close > sPH
     if showFvg and (bullMSS or bullBOS) and displaced
         drawFvgs(1, tops, bots, lefts)
     lvlL = pickFvg(true, tops, bots, fvgPick == "Oldest", entryAt == "FVG 50%", usePD, (lo + legHi) / 2)
-    if nF > 0 and htfBull and not na(lvlL) and (bullMSS or (armOnBos and bullBOS and displaced))
+    if bullMSS or (armOnBos and bullBOS and displaced)
+        fCand += 1
+        if nF == 0
+            fNoFvg += 1
+        else if not htfBull and na(tapLvl)
+            fHTF += 1
+        else if na(lvlL)
+            fPD += 1
+    if nF > 0 and (htfBull or not na(tapLvl)) and not na(lvlL) and (bullMSS or (armOnBos and bullBOS and displaced))
         armL   := true
         armLvl := lvlL
         slBase  = na(tapLvl) ? lo : math.min(lo, tapLvl)
@@ -516,7 +538,15 @@ if conf and not sPLBroken and not na(sPL) and close < sPL
     if showFvg and (bearMSS or bearBOS) and displaced
         drawFvgs(-1, tops, bots, lefts)
     lvlS = pickFvg(false, tops, bots, fvgPick == "Oldest", entryAt == "FVG 50%", usePD, (hi + legLo) / 2)
-    if nF > 0 and htfBear and not na(lvlS) and (bearMSS or (armOnBos and bearBOS and displaced))
+    if bearMSS or (armOnBos and bearBOS and displaced)
+        fCand += 1
+        if nF == 0
+            fNoFvg += 1
+        else if not htfBear and na(tapLvl)
+            fHTF += 1
+        else if na(lvlS)
+            fPD += 1
+    if nF > 0 and (htfBear or not na(tapLvl)) and not na(lvlS) and (bearMSS or (armOnBos and bearBOS and displaced))
         armS   := true
         armLvl := lvlS
         slBase  = na(tapLvl) ? hi : math.max(hi, tapLvl)
@@ -547,10 +577,13 @@ var line  tTP1Ln  = na
 var bool  tTP1Hit = false
 
 // An opposite MSS cancels an armed setup; a new MSS replaces it
-if bearMSS and sDir == 1
+if (bearMSS and sDir == 1) or (bullMSS and sDir == -1)
     sDir := 0
-if bullMSS and sDir == -1
-    sDir := 0
+    fRepl += 1
+if (armL or armS) and sDir != 0
+    fRepl += 1
+if armL or armS
+    fArm += 1
 if armL
     sDir := 1
     sBar := bar_index
@@ -602,15 +635,23 @@ bool  shortSig = false
 if conf and sDir != 0 and bar_index > sBar
     if bar_index - sBar > expiry
         sDir := 0
+        fExp += 1
     else if sDir == 1 ? low <= sLvl : high >= sLvl
         entry = sDir == 1 ? math.min(open, sLvl) : math.max(open, sLvl)
         risk  = sDir == 1 ? entry - sSL : sSL - entry
-        if tDir == 0 and kzOK and risk > 0 and risk <= maxSlAtr * atrV
+        if tDir != 0
+            fBusy += 1
+        else if not kzOK
+            fKZ += 1
+        else if risk <= 0 or risk > maxSlAtr * atrV
+            fSL += 1
+        else
             tp1 = nearestLiq(liqPx, liqHi, liqLive, entry, sDir == 1, 0.0)
             tp  = nearestLiq(liqPx, liqHi, liqLive, entry, sDir == 1, minRR * risk)
             tp := na(tp) ? entry + sDir * math.max(fbR, minRR) * risk : tp
             rr  = math.abs(tp - entry) / risk
             if rr >= minRR
+                fEnt     += 1
                 longSig  := sDir == 1
                 shortSig := sDir == -1
                 tDir := sDir
@@ -660,7 +701,7 @@ if longSig or shortSig
     alert((longSig ? "LONG " : "SHORT ") + syminfo.ticker + " | Entry " + fmt(tE) + " | SL " + fmt(tSL) + " | TP " + fmt(tTP), alert.freq_once_per_bar_close)
 
 // Stats dashboard (closed trades on the loaded history)
-var table dash = table.new(position.bottom_left, 2, 7, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 70))
+var table dash = table.new(position.bottom_left, 2, 19, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 70))
 dashRow(int r, string k, string v, color c) =>
     table.cell(dash, 0, r, k, text_color=color.silver, text_size=size.small, text_halign=text.align_left)
     table.cell(dash, 1, r, v, text_color=c, text_size=size.small, text_halign=text.align_right)
@@ -676,6 +717,19 @@ if showDash and barstate.islast
     dashRow(4, "Win %", stN > 0 ? str.tostring(100.0 * stW / stN, "#.#") + "%" : "–", color.white)
     dashRow(5, "Net R", fR(stR), stR >= 0 ? bullStrCol : bearStrCol)
     dashRow(6, "Avg R", stN > 0 ? fR(stR / stN) : "–", stN > 0 and stR >= 0 ? bullStrCol : bearStrCol)
+    if showFunnel
+        dashRow(7,  "— Setup funnel —", "", color.white)
+        dashRow(8,  "MSS setups", str.tostring(fCand), color.white)
+        dashRow(9,  "✗ no FVG", str.tostring(fNoFvg), color.orange)
+        dashRow(10, "✗ HTF trend", str.tostring(fHTF), color.orange)
+        dashRow(11, "✗ Prem / Disc", str.tostring(fPD), color.orange)
+        dashRow(12, "Armed", str.tostring(fArm), color.white)
+        dashRow(13, "✗ replaced / cancelled", str.tostring(fRepl), color.orange)
+        dashRow(14, "✗ expired (no retrace)", str.tostring(fExp), color.orange)
+        dashRow(15, "✗ trade already open", str.tostring(fBusy), color.orange)
+        dashRow(16, "✗ outside killzone", str.tostring(fKZ), color.orange)
+        dashRow(17, "✗ SL too wide", str.tostring(fSL), color.orange)
+        dashRow(18, "Entries", str.tostring(fEnt), bullStrCol)
 
 // Warn when the HTF is not higher than the chart
 var table warn = table.new(position.top_center, 1, 1)
