@@ -63,7 +63,7 @@ fbR        = input.float(2.0, "TP Fallback (R) if no LiQ", minval=0.5, step=0.25
 expiry     = input.int(30, "Setup Expiry (bars)", minval=1, group=grp_e, tooltip="Bars after the MSS to wait for the FVG retrace.")
 maxTrade   = input.int(150, "Max Trade Length (bars)", minval=5, group=grp_e)
 showDash   = input.bool(true, "Show Dashboard", group=grp_e)
-dashPos    = input.string("Bottom Left", "Dashboard Position", options=["Top Left", "Top Right", "Bottom Left", "Bottom Right"], group=grp_e)
+dashPos    = input.string("Top Right", "Dashboard Position", options=["Top Left", "Top Right", "Bottom Left", "Bottom Right"], group=grp_e)
 tpCol      = input.color(color.new(#089981, 80), "TP Zone", inline="rr", group=grp_e)
 slCol      = input.color(color.new(#f23645, 80), "SL Zone", inline="rr", group=grp_e)
 
