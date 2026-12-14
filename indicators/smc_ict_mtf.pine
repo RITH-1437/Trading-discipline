@@ -339,7 +339,7 @@ if conf and array.size(liqPx) > 0
                         line.set_x2(ln, bar_index)
                         line.set_style(ln, line.style_dotted)
                         if not swept
-                            line.set_color(ln, color.new(line.get_color(ln), 60))
+                            line.set_color(ln, color.new(hi ? bslCol : sslCol, 60))
                     if not na(lb)
                         label.set_text(lb, swept ? "LiQ ✓" : "LiQ ✗")
                         label.set_tooltip(lb, (swept ? "Swept (closed back) " : "Broken (closed beyond) ") + fmt(p))
