@@ -62,6 +62,8 @@ minRR      = input.float(1.0, "Min R:R to TP", minval=0.0, step=0.1, group=grp_e
 fbR        = input.float(2.0, "TP Fallback (R) if no LiQ", minval=0.5, step=0.25, group=grp_e)
 expiry     = input.int(30, "Setup Expiry (bars)", minval=1, group=grp_e, tooltip="Bars after the MSS to wait for the FVG retrace.")
 maxTrade   = input.int(150, "Max Trade Length (bars)", minval=5, group=grp_e)
+showDash   = input.bool(true, "Show Dashboard", group=grp_e)
+dashPos    = input.string("Bottom Left", "Dashboard Position", options=["Top Left", "Top Right", "Bottom Left", "Bottom Right"], group=grp_e)
 tpCol      = input.color(color.new(#089981, 80), "TP Zone", inline="rr", group=grp_e)
 slCol      = input.color(color.new(#f23645, 80), "SL Zone", inline="rr", group=grp_e)
 
@@ -484,6 +486,11 @@ var int   tBar    = na
 var float tE      = na
 var float tSL     = na
 var float tTP     = na
+var int   stN     = 0      // closed trades
+var int   stW     = 0      // wins (R > 0)
+var int   stL     = 0      // stop-outs
+var float stR     = 0.0    // net R
+float     exitR   = na     // R of a trade closed on this bar
 var box   tBoxTP  = na
 var box   tBoxSL  = na
 
@@ -505,6 +512,8 @@ if armS
     sBot := armBot
     sSL  := armSL
 
+fR(x) => (x >= 0 ? "+" : "") + str.tostring(x, "#.##") + "R"
+
 closeTrade(string txt, color c) =>
     stopBox(tBoxTP, bar_index)
     stopBox(tBoxSL, bar_index)
@@ -519,13 +528,16 @@ if conf and tDir != 0 and bar_index > tBar
     hitSL = tDir == 1 ? low <= tSL : high >= tSL
     hitTP = tDir == 1 ? high >= tTP : low <= tTP
     if hitSL
-        closeTrade("✖ SL", bearStrCol)
+        exitR := -1.0
+        closeTrade("✖ SL " + fR(exitR), bearStrCol)
         tDir := 0
     else if hitTP
-        closeTrade("✔ TP", bullStrCol)
+        exitR := math.abs(tTP - tE) / math.abs(tE - tSL)
+        closeTrade("✔ TP " + fR(exitR), bullStrCol)
         tDir := 0
     else if bar_index - tBar >= maxTrade
-        closeTrade("⏱ Exit", color.gray)
+        exitR := tDir * (close - tE) / math.abs(tE - tSL)
+        closeTrade("⏱ Exit " + fR(exitR), color.gray)
         tDir := 0
 
 // Entry on the retrace into the armed FVG
@@ -557,9 +569,18 @@ if conf and sDir != 0 and bar_index > sBar
                     label.new(bar_index, tE, (tDir == 1 ? "LONG" : "SHORT") + " @ " + fmt(tE), color=tDir == 1 ? bullStrCol : bearStrCol, style=label.style_label_right, textcolor=color.white, size=size.small)
                 // Same-bar stop (conservative: SL assumed first if both inside one bar)
                 if tDir == 1 ? low <= tSL : high >= tSL
-                    closeTrade("✖ SL", bearStrCol)
+                    exitR := -1.0
+                    closeTrade("✖ SL " + fR(exitR), bearStrCol)
                     tDir := 0
         sDir := 0
+
+if not na(exitR)
+    stN += 1
+    stR += exitR
+    if exitR > 0
+        stW += 1
+    if exitR <= -1.0
+        stL += 1
 
 // ═════════════════════════════════════════════════════════════════════════════
 // PLOTS & ALERTS
@@ -575,6 +596,25 @@ alertcondition(bearMSS,  "Bearish MSS", "SMC ICT MTF: bearish MSS on {{ticker}} 
 
 if longSig or shortSig
     alert((longSig ? "LONG " : "SHORT ") + syminfo.ticker + " | Entry " + fmt(tE) + " | SL " + fmt(tSL) + " | TP " + fmt(tTP), alert.freq_once_per_bar_close)
+
+// Dashboard: current state + results of the trades closed on the loaded history
+dPos = dashPos == "Top Left" ? position.top_left : dashPos == "Top Right" ? position.top_right : dashPos == "Bottom Right" ? position.bottom_right : position.bottom_left
+var table dash = table.new(dPos, 2, 8, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 70))
+dashRow(int r, string k, string v, color c) =>
+    table.cell(dash, 0, r, k, text_color=color.silver, text_size=size.small, text_halign=text.align_left)
+    table.cell(dash, 1, r, v, text_color=c, text_size=size.small, text_halign=text.align_right)
+if showDash and barstate.islast
+    stTxt = tDir == 1 ? "In LONG @ " + fmt(tE) : tDir == -1 ? "In SHORT @ " + fmt(tE) : sDir == 1 ? "Armed LONG ≤ " + fmt(sTop) : sDir == -1 ? "Armed SHORT ≥ " + fmt(sBot) : "Waiting"
+    stCol = tDir == 1 or sDir == 1 ? bullStrCol : tDir == -1 or sDir == -1 ? bearStrCol : color.gray
+    trTxt = tDir == 0 ? "–" : "SL " + fmt(tSL) + " / TP " + fmt(tTP)
+    dashRow(0, "SMC × ICT MTF", "HTF " + htfTF, color.white)
+    dashRow(1, "State", stTxt, stCol)
+    dashRow(2, "Open trade", trTxt, color.white)
+    dashRow(3, "Trades", str.tostring(stN), color.white)
+    dashRow(4, "Wins / SL", str.tostring(stW) + " / " + str.tostring(stL), color.white)
+    dashRow(5, "Win %", stN > 0 ? str.tostring(100.0 * stW / stN, "#.#") + "%" : "–", color.white)
+    dashRow(6, "Net R", fR(stR), stR >= 0 ? bullStrCol : bearStrCol)
+    dashRow(7, "Avg R", stN > 0 ? fR(stR / stN) : "–", stN == 0 ? color.white : stR >= 0 ? bullStrCol : bearStrCol)
 
 // Warn when the HTF is not higher than the chart
 var table warn = table.new(position.top_center, 1, 1)
