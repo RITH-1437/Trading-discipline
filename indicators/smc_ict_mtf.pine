@@ -47,10 +47,23 @@ slBufAtr   = input.float(0.1, "SL Buffer (ATR)", minval=0.0, step=0.05, group=gr
 minRR      = input.float(1.0, "Min R:R to TP", minval=0.0, step=0.1, group=grp_e, tooltip="TP = the nearest untaken opposing LiQ that pays at least this much. The nearest LiQ (if closer) is shown as TP1.")
 maxSlAtr   = input.float(3.0, "Max SL Distance (ATR)", minval=0.25, step=0.25, group=grp_e, tooltip="Setups with a wider structural stop are skipped, never squeezed.")
 fbR        = input.float(2.0, "TP Fallback (R) if no LiQ", minval=0.5, step=0.25, group=grp_e)
+fvgPick    = input.string("Newest", "Entry FVG", options=["Newest", "Oldest"], group=grp_e, tooltip="Newest = the FVG nearest price after the MSS (most fills, smaller R). Oldest = the deepest FVG near the leg origin (better R, fewer fills).")
+entryAt    = input.string("FVG edge", "Entry Level", options=["FVG edge", "FVG 50%"], group=grp_e, tooltip="Edge = limit at the first touch of the gap. 50% = limit at the gap's midpoint (consequent encroachment).")
 expiry     = input.int(30, "Setup Expiry (bars)", minval=1, group=grp_e, tooltip="Bars after the MSS to wait for the FVG retrace.")
 maxTrade   = input.int(150, "Max Trade Length (bars)", minval=5, group=grp_e)
+showDash   = input.bool(true, "Show Stats Dashboard", group=grp_e)
 tpCol      = input.color(color.new(#089981, 80), "TP Zone", inline="rr", group=grp_e)
 slCol      = input.color(color.new(#f23645, 80), "SL Zone", inline="rr", group=grp_e)
+
+grp_x      = "🧭 Filters"
+useHTF     = input.bool(true, "HTF Trend Filter", group=grp_x, tooltip="Longs only when the last CLOSED bar of the Higher Timeframe is above its EMA, shorts only below (no repaint).")
+htfEmaLen  = input.int(50, "HTF EMA Length", minval=5, group=grp_x)
+usePD      = input.bool(true, "Premium / Discount Filter", group=grp_x, tooltip="Longs only when the entry sits in the lower half (discount) of the MSS leg, shorts only in the upper half (premium).")
+useKZ      = input.bool(false, "Only Enter in Killzones", group=grp_x, tooltip="A retrace outside the killzones cancels the setup.")
+kzTz       = input.string("America/New_York", "Killzone Timezone", group=grp_x)
+londonSess = input.session("0200-0500", "London Killzone", group=grp_x)
+nySess     = input.session("0700-1000", "NY Killzone", group=grp_x)
+showKZ     = input.bool(true, "Shade Killzones (when filter on)", group=grp_x)
 
 // ═════════════════════════════════════════════════════════════════════════════
 // HELPERS
@@ -67,7 +80,8 @@ stopBox(box b, int right) =>
         box.set_extend(b, extend.none)
         box.set_right(b, right)
 
-// Extreme of the leg over the last n bars: lowest low (bull) / highest high (bear) and its offset
+// Leg over the last n bars: origin extreme (lowest low for bull / highest high for bear), its offset,
+// and the opposite extreme reached since the origin
 legOrigin(bool bull, int n) =>
     float ext = bull ? low : high
     int k = 0
@@ -76,7 +90,25 @@ legOrigin(bool bull, int n) =>
         if bull ? v < ext : v > ext
             ext := v
             k := i
-    [ext, k]
+    float opp = bull ? high : low
+    for i = 0 to k
+        opp := bull ? math.max(opp, high[i]) : math.min(opp, low[i])
+    [ext, k, opp]
+
+// Entry level of the chosen FVG that passes the premium / discount check, or na.
+// tops / bots are newest first.
+pickFvg(bool bull, float[] tops, float[] bots, bool oldest, bool mid, bool pd, float eq) =>
+    float lvl = na
+    n = array.size(tops)
+    if n > 0
+        for j = 0 to n - 1
+            i  = oldest ? n - 1 - j : j
+            t  = array.get(tops, i)
+            b  = array.get(bots, i)
+            px = mid ? (t + b) / 2 : bull ? t : b
+            if na(lvl) and (not pd or (bull ? px <= eq : px >= eq))
+                lvl := px
+    lvl
 
 // Unfilled FVGs between the leg origin (offset k) and now, newest first.
 // Bull FVG: low[i] > high[i+2]. Bear FVG: high[i] < low[i+2]. Third candle must be after lastBar.
@@ -182,6 +214,14 @@ htfObCalc(int len, float dispM) =>
 
 htfOK = timeframe.in_seconds(htfTF) > timeframe.in_seconds(timeframe.period)
 [hBullId, hBullTop, hBullBot, hBullT, hBearId, hBearTop, hBearBot, hBearT] = request.security(syminfo.tickerid, htfTF, htfObCalc(htfLen, htfDisp), lookahead=barmerge.lookahead_on)
+
+[hC, hE] = request.security(syminfo.tickerid, htfTF, [close[1], ta.ema(close, htfEmaLen)[1]], lookahead=barmerge.lookahead_on)
+htfBull  = not useHTF or not htfOK or hC > hE
+htfBear  = not useHTF or not htfOK or hC < hE
+
+inKZ = not na(time(timeframe.period, londonSess, kzTz)) or not na(time(timeframe.period, nySess, kzTz))
+kzOK = not useKZ or inKZ
+bgcolor(useKZ and showKZ and inKZ ? color.new(color.gray, 93) : na, title="Killzone")
 
 var obBox  = array.new_box()
 var obTop  = array.new_float()
@@ -419,14 +459,13 @@ bool  bearMSS = false
 bool  bearBOS = false
 bool  armL    = false
 bool  armS    = false
-float armTop  = na
-float armBot  = na
+float armLvl  = na
 float armSL   = na
 
 // Bullish break of the last internal swing high
 if conf and not sPHBroken and not na(sPH) and close > sPH
     sPHBroken := true
-    [lo, k] = legOrigin(true, math.min(bar_index - sPHBar, 200))
+    [lo, k, legHi] = legOrigin(true, math.min(bar_index - sPHBar, 200))
     tops  = array.new_float()
     bots  = array.new_float()
     lefts = array.new_int()
@@ -446,17 +485,17 @@ if conf and not sPHBroken and not na(sPH) and close > sPH
             drawStruct(sPHBar, sPH, "BOS", bullStrCol, true, false)
     if showFvg and (bullMSS or bullBOS) and displaced
         drawFvgs(1, tops, bots, lefts)
-    if nF > 0 and (bullMSS or (armOnBos and bullBOS and displaced))
+    lvlL = pickFvg(true, tops, bots, fvgPick == "Oldest", entryAt == "FVG 50%", usePD, (lo + legHi) / 2)
+    if nF > 0 and htfBull and not na(lvlL) and (bullMSS or (armOnBos and bullBOS and displaced))
         armL   := true
-        armTop := array.get(tops, 0)
-        armBot := array.get(bots, 0)
+        armLvl := lvlL
         slBase  = na(tapLvl) ? lo : math.min(lo, tapLvl)
         armSL  := slBase - slBufAtr * atrV
 
 // Bearish break of the last internal swing low
 if conf and not sPLBroken and not na(sPL) and close < sPL
     sPLBroken := true
-    [hi, k] = legOrigin(false, math.min(bar_index - sPLBar, 200))
+    [hi, k, legLo] = legOrigin(false, math.min(bar_index - sPLBar, 200))
     tops  = array.new_float()
     bots  = array.new_float()
     lefts = array.new_int()
@@ -476,10 +515,10 @@ if conf and not sPLBroken and not na(sPL) and close < sPL
             drawStruct(sPLBar, sPL, "BOS", bearStrCol, false, false)
     if showFvg and (bearMSS or bearBOS) and displaced
         drawFvgs(-1, tops, bots, lefts)
-    if nF > 0 and (bearMSS or (armOnBos and bearBOS and displaced))
+    lvlS = pickFvg(false, tops, bots, fvgPick == "Oldest", entryAt == "FVG 50%", usePD, (hi + legLo) / 2)
+    if nF > 0 and htfBear and not na(lvlS) and (bearMSS or (armOnBos and bearBOS and displaced))
         armS   := true
-        armTop := array.get(tops, 0)
-        armBot := array.get(bots, 0)
+        armLvl := lvlS
         slBase  = na(tapLvl) ? hi : math.max(hi, tapLvl)
         armSL  := slBase + slBufAtr * atrV
 
@@ -489,8 +528,7 @@ if conf and not sPLBroken and not na(sPL) and close < sPL
 
 var int   sDir    = 0      // armed setup direction (0 = none)
 var int   sBar    = na
-var float sTop    = na
-var float sBot    = na
+var float sLvl    = na     // limit entry level inside the FVG
 var float sSL     = na
 
 var int   tDir    = 0      // open trade direction (0 = flat)
@@ -498,6 +536,10 @@ var int   tBar    = na
 var float tE      = na
 var float tSL     = na
 var float tTP     = na
+var float tRisk   = na
+var int   stN     = 0      // closed trades
+var int   stW     = 0      // winners (R > 0)
+var float stR     = 0.0    // net R
 var box   tBoxTP  = na
 var box   tBoxSL  = na
 var float tTP1    = na     // nearest LiQ when it is closer than the TP
@@ -512,15 +554,15 @@ if bullMSS and sDir == -1
 if armL
     sDir := 1
     sBar := bar_index
-    sTop := armTop
-    sBot := armBot
+    sLvl := armLvl
     sSL  := armSL
 if armS
     sDir := -1
     sBar := bar_index
-    sTop := armTop
-    sBot := armBot
+    sLvl := armLvl
     sSL  := armSL
+
+fR(x) => (x >= 0 ? "+" : "") + str.tostring(x, "#.##") + "R"
 
 closeTrade(string txt, color c) =>
     stopBox(tBoxTP, bar_index)
@@ -529,6 +571,7 @@ closeTrade(string txt, color c) =>
         label.new(bar_index, tDir == 1 ? high : low, txt, color=noCol, style=tDir == 1 ? label.style_label_down : label.style_label_up, textcolor=c, size=size.small)
 
 // Manage the open trade (bars after entry)
+float exitR = na
 if conf and tDir != 0 and bar_index > tBar
     if not na(tBoxTP)
         box.set_right(tBoxTP, bar_index)
@@ -542,13 +585,15 @@ if conf and tDir != 0 and bar_index > tBar
     hitSL = tDir == 1 ? low <= tSL : high >= tSL
     hitTP = tDir == 1 ? high >= tTP : low <= tTP
     if hitSL
-        closeTrade("✖ SL", bearStrCol)
-        tDir := 0
+        exitR := -1.0
+        closeTrade("✖ SL " + fR(exitR), bearStrCol)
     else if hitTP
-        closeTrade("✔ TP", bullStrCol)
-        tDir := 0
+        exitR := math.abs(tTP - tE) / tRisk
+        closeTrade("✔ TP " + fR(exitR), bullStrCol)
     else if bar_index - tBar >= maxTrade
-        closeTrade("⏱ Exit", color.gray)
+        exitR := tDir * (close - tE) / tRisk
+        closeTrade("⏱ Exit " + fR(exitR), color.gray)
+    if not na(exitR)
         tDir := 0
 
 // Entry on the retrace into the armed FVG
@@ -557,10 +602,10 @@ bool  shortSig = false
 if conf and sDir != 0 and bar_index > sBar
     if bar_index - sBar > expiry
         sDir := 0
-    else if sDir == 1 ? low <= sTop : high >= sBot
-        entry = sDir == 1 ? math.min(open, sTop) : math.max(open, sBot)
+    else if sDir == 1 ? low <= sLvl : high >= sLvl
+        entry = sDir == 1 ? math.min(open, sLvl) : math.max(open, sLvl)
         risk  = sDir == 1 ? entry - sSL : sSL - entry
-        if tDir == 0 and risk > 0 and risk <= maxSlAtr * atrV
+        if tDir == 0 and kzOK and risk > 0 and risk <= maxSlAtr * atrV
             tp1 = nearestLiq(liqPx, liqHi, liqLive, entry, sDir == 1, 0.0)
             tp  = nearestLiq(liqPx, liqHi, liqLive, entry, sDir == 1, minRR * risk)
             tp := na(tp) ? entry + sDir * math.max(fbR, minRR) * risk : tp
@@ -573,6 +618,7 @@ if conf and sDir != 0 and bar_index > sBar
                 tE   := entry
                 tSL  := sSL
                 tTP  := tp
+                tRisk := risk
                 tTP1 := not na(tp1) and tp1 != tp ? tp1 : na
                 tTP1Hit := false
                 tTP1Ln := na
@@ -587,9 +633,16 @@ if conf and sDir != 0 and bar_index > sBar
                     label.new(bar_index, tE, (tDir == 1 ? "LONG" : "SHORT") + " @ " + fmt(tE), color=tDir == 1 ? bullStrCol : bearStrCol, style=label.style_label_right, textcolor=color.white, size=size.small)
                 // Same-bar stop (conservative: SL assumed first if both inside one bar)
                 if tDir == 1 ? low <= tSL : high >= tSL
-                    closeTrade("✖ SL", bearStrCol)
+                    exitR := -1.0
+                    closeTrade("✖ SL " + fR(exitR), bearStrCol)
                     tDir := 0
         sDir := 0
+
+if not na(exitR)
+    stN += 1
+    stR += exitR
+    if exitR > 0
+        stW += 1
 
 // ═════════════════════════════════════════════════════════════════════════════
 // PLOTS & ALERTS
@@ -605,6 +658,24 @@ alertcondition(bearMSS,  "Bearish MSS", "SMC ICT MTF: bearish MSS on {{ticker}} 
 
 if longSig or shortSig
     alert((longSig ? "LONG " : "SHORT ") + syminfo.ticker + " | Entry " + fmt(tE) + " | SL " + fmt(tSL) + " | TP " + fmt(tTP), alert.freq_once_per_bar_close)
+
+// Stats dashboard (closed trades on the loaded history)
+var table dash = table.new(position.bottom_left, 2, 7, bgcolor=color.new(color.black, 30), border_width=1, border_color=color.new(color.gray, 70))
+dashRow(int r, string k, string v, color c) =>
+    table.cell(dash, 0, r, k, text_color=color.silver, text_size=size.small, text_halign=text.align_left)
+    table.cell(dash, 1, r, v, text_color=c, text_size=size.small, text_halign=text.align_right)
+if showDash and barstate.islast
+    biasTxt = not useHTF or not htfOK ? "off" : hC > hE ? "Bull" : hC < hE ? "Bear" : "Flat"
+    biasCol = biasTxt == "Bull" ? bullStrCol : biasTxt == "Bear" ? bearStrCol : color.gray
+    stTxt   = tDir == 1 ? "In LONG" : tDir == -1 ? "In SHORT" : sDir == 1 ? "Armed LONG @ " + fmt(sLvl) : sDir == -1 ? "Armed SHORT @ " + fmt(sLvl) : "Waiting"
+    stCol   = tDir == 1 or sDir == 1 ? bullStrCol : tDir == -1 or sDir == -1 ? bearStrCol : color.gray
+    dashRow(0, "SMC × ICT MTF", "", color.white)
+    dashRow(1, "HTF bias (" + htfTF + ")", biasTxt, biasCol)
+    dashRow(2, "State", stTxt, stCol)
+    dashRow(3, "Trades", str.tostring(stN), color.white)
+    dashRow(4, "Win %", stN > 0 ? str.tostring(100.0 * stW / stN, "#.#") + "%" : "–", color.white)
+    dashRow(5, "Net R", fR(stR), stR >= 0 ? bullStrCol : bearStrCol)
+    dashRow(6, "Avg R", stN > 0 ? fR(stR / stN) : "–", stN > 0 and stR >= 0 ? bullStrCol : bearStrCol)
 
 // Warn when the HTF is not higher than the chart
 var table warn = table.new(position.top_center, 1, 1)
