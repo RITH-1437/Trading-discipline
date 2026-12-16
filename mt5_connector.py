@@ -8,7 +8,14 @@ from firebase_admin import credentials, db
 from datetime import datetime, timedelta
 import time
 import os
+import sys
 from dotenv import load_dotenv
+
+# Windows consoles default to cp1252, which can't encode the emoji in our log
+# lines. Force UTF-8 (pythonw has no stdout, hence the guard).
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, 'reconfigure'):
+        _stream.reconfigure(encoding='utf-8', errors='replace')
 
 # Load environment variables
 load_dotenv()
