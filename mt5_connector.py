@@ -42,11 +42,20 @@ class MT5Connector:
         
         if not mt5.initialize():
             print(f"❌ MT5 initialization failed, error code: {mt5.last_error()}")
+            print("Make sure the MT5 terminal is open and logged into your account (File → Login to Trade Account).")
             return False
         
-        # Login to MT5 account
-        authorized = mt5.login(self.account, password=self.password, server=self.server)
-        
+        # If the terminal is already logged into this account, attach to that
+        # session instead of calling login(). login() makes the terminal re-auth
+        # with the .env credentials, and a stale password there would log the
+        # terminal out ("Invalid account").
+        current = mt5.account_info()
+        if current is not None and current.login == self.account:
+            print(f"ℹ️  Terminal already logged into #{self.account}, attaching to existing session")
+            authorized = True
+        else:
+            authorized = mt5.login(self.account, password=self.password, server=self.server)
+
         if not authorized:
             error = mt5.last_error()
             print(f"❌ Failed to connect to account #{self.account}")
@@ -206,8 +215,12 @@ class MT5Connector:
         existing_trades = trades_ref.get() or {}
         existing_tickets = {data.get('mt5Ticket') for data in existing_trades.values() if isinstance(data, dict) and 'mt5Ticket' in data}
         
-        # Get account balance
-        account_balance = mt5.account_info().balance
+        # Get account balance (account_info() returns None if MT5 dropped mid-sync)
+        account_info = mt5.account_info()
+        if account_info is None:
+            print(f"⚠️  Could not read account info, error code: {mt5.last_error()}. Skipping this sync.")
+            return
+        account_balance = account_info.balance
         
         new_trades_count = 0
         
@@ -290,9 +303,14 @@ class MT5Connector:
                             time.sleep(5)
                         continue
                 
-                # Connection is good, sync trades
-                self.sync_trades_to_firebase()
-                retry_count = 0  # Reset retry counter on success
+                # Connection is good, sync trades. Catch any error (network drop,
+                # Firebase timeout, MT5 hiccup) so one failure doesn't kill the loop.
+                try:
+                    self.sync_trades_to_firebase()
+                    retry_count = 0  # Reset retry counter on success
+                except Exception as e:
+                    print(f"⚠️  Sync failed: {type(e).__name__}: {e}")
+                    print("Will retry on next cycle...")
                 time.sleep(interval)
                 
         except KeyboardInterrupt:
@@ -318,7 +336,11 @@ def main():
     
     # Initial sync
     print("\n🔄 Performing initial sync...")
-    connector.sync_trades_to_firebase()
+    try:
+        connector.sync_trades_to_firebase()
+    except Exception as e:
+        print(f"⚠️  Initial sync failed: {type(e).__name__}: {e}")
+        print("Continuing to monitoring loop, will retry...")
     
     # Start continuous monitoring
     connector.monitor_continuous(interval=10)

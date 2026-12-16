@@ -30,6 +30,7 @@ dist-ssr
 firebase-credentials.json
 *firebase-adminsdk*.json
 trading-discipline-firebase-adminsdk-*.json
+serviceAccountKey*.json
 
 # Python
 __pycache__/
