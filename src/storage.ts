@@ -1,4 +1,4 @@
-import { TradingTrade, DisciplineRules } from './types';
+import { TradingTrade, DisciplineRules, MT5StatusData } from './types';
 import { database } from './firebase';
 import { ref, set, get, remove, onValue } from 'firebase/database';
 
@@ -6,7 +6,26 @@ const DB_PATHS = {
   TRADING_TRADES: 'trades',
   DISCIPLINE_RULES: 'rules',
   DEPOSIT_WITHDRAWAL: 'depositWithdrawal',
+  MT5_STATUS: 'mt5Status',
 };
+
+/**
+ * Delete one trade. Removes only that record, so it can't race with the
+ * connector writing other trades the way rewriting the whole list did.
+ */
+export const deleteTrade = async (tradeId: string): Promise<void> => {
+  await remove(ref(database, `${DB_PATHS.TRADING_TRADES}/${tradeId}`));
+};
+
+/**
+ * Subscribe to the connector's live status (balance, account, last sync)
+ */
+export const subscribeMT5Status = (callback: (status: MT5StatusData | null) => void): (() => void) =>
+  onValue(
+    ref(database, DB_PATHS.MT5_STATUS),
+    (snapshot) => callback(snapshot.exists() ? (snapshot.val() as MT5StatusData) : null),
+    (error) => console.error('Error subscribing to MT5 status:', error)
+  );
 
 /**
  * Get all trading trades from Firebase
@@ -179,13 +198,9 @@ export const subscribeDepositWithdrawal = (
   const transactionsRef = ref(database, DB_PATHS.DEPOSIT_WITHDRAWAL);
   
   const unsubscribe = onValue(transactionsRef, (snapshot) => {
-    console.log('Deposit/Withdrawal snapshot exists:', snapshot.exists());
-    
     if (snapshot.exists()) {
       const data = snapshot.val();
       const transactions = Object.values(data) as any[];
-      
-      console.log('Found transactions:', transactions.length);
       
       const totalDeposits = transactions
         .filter(t => t.type === 'deposit')
@@ -195,11 +210,8 @@ export const subscribeDepositWithdrawal = (
         .filter(t => t.type === 'withdrawal')
         .reduce((sum, t) => sum + Math.abs(t.amount), 0);
       
-      console.log('Total Deposits:', totalDeposits, 'Total Withdrawals:', totalWithdrawals);
-      
       callback({ totalDeposits, totalWithdrawals });
     } else {
-      console.log('No deposit/withdrawal data found');
       callback({ totalDeposits: 0, totalWithdrawals: 0 });
     }
   }, (error) => {

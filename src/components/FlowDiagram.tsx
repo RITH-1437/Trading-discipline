@@ -1,10 +1,12 @@
 import React from 'react';
+import { formatSignedMoney } from '../utils';
 
 interface FlowDiagramProps {
   currentStatus: 'CONTINUE' | 'TARGET_HIT' | 'MAX_LOSS';
   todayPnL: number;
   profitTargetAmount: number;
   maxLossAmount: number;
+  currency?: string;
 }
 
 /**
@@ -17,6 +19,7 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
   todayPnL,
   profitTargetAmount,
   maxLossAmount,
+  currency,
 }) => {
   const statusLabel =
     currentStatus === 'TARGET_HIT'
@@ -163,7 +166,7 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
               {/* Decision 1: target */}
               <polygon points="380,160 470,205 380,250 290,205" fill="#151b2e" stroke="#10b981" strokeWidth="1.5" />
               <text x="380" y="202" textAnchor="middle" fill="#e5e7eb" fontSize="11" fontWeight="600" fontFamily="system-ui, sans-serif">P/L &gt;= Target?</text>
-              <text x="380" y="217" textAnchor="middle" fill="#6ee7b7" fontSize="9" fontFamily="system-ui, sans-serif">(+{profitTargetAmount.toFixed(2)}$)</text>
+              <text x="380" y="217" textAnchor="middle" fill="#6ee7b7" fontSize="9" fontFamily="system-ui, sans-serif">({formatSignedMoney(profitTargetAmount, currency)})</text>
 
               {/* Yes -> Target hit */}
               <line x1="470" y1="205" x2="560" y2="205" stroke="#10b981" strokeWidth="1.5" markerEnd="url(#faGreen)" />
@@ -179,7 +182,7 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
               {/* Decision 2: max loss */}
               <polygon points="380,268 470,313 380,358 290,313" fill="#151b2e" stroke="#ef4444" strokeWidth="1.5" />
               <text x="380" y="310" textAnchor="middle" fill="#e5e7eb" fontSize="11" fontWeight="600" fontFamily="system-ui, sans-serif">P/L &lt;= -Max Loss?</text>
-              <text x="380" y="325" textAnchor="middle" fill="#fca5a5" fontSize="9" fontFamily="system-ui, sans-serif">(-{maxLossAmount.toFixed(2)}$)</text>
+              <text x="380" y="325" textAnchor="middle" fill="#fca5a5" fontSize="9" fontFamily="system-ui, sans-serif">({formatSignedMoney(-maxLossAmount, currency)})</text>
 
               {/* Yes -> Max loss */}
               <line x1="470" y1="313" x2="560" y2="313" stroke="#ef4444" strokeWidth="1.5" markerEnd="url(#faRed)" />
@@ -200,7 +203,7 @@ export const FlowDiagram: React.FC<FlowDiagramProps> = ({
                 <rect x="30" y="182" width="170" height="46" rx="10" fill="#0f172a" stroke="#334155" strokeWidth="1" />
                 <text x="115" y="200" textAnchor="middle" fill="#94a3b8" fontSize="9" fontFamily="system-ui, sans-serif">Today&apos;s P/L (live)</text>
                 <text x="115" y="219" textAnchor="middle" fill={todayPnL >= 0 ? '#10b981' : '#ef4444'} fontSize="14" fontWeight="700" fontFamily="system-ui, sans-serif">
-                  {todayPnL >= 0 ? '+' : ''}{todayPnL.toFixed(2)}$
+                  {formatSignedMoney(todayPnL, currency)}
                 </text>
               </g>
               <line x1="200" y1="205" x2="290" y2="205" stroke="#334155" strokeWidth="1" strokeDasharray="4 3" />

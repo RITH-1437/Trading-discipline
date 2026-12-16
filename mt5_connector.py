@@ -20,6 +20,12 @@ for _stream in (sys.stdout, sys.stderr):
 # Load environment variables
 load_dotenv()
 
+# How far back to sync trade and deposit/withdrawal history
+HISTORY_DAYS = 30
+
+# Deal entries that close (part of) a position: OUT, INOUT, OUT_BY
+CLOSING_ENTRIES = (mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_INOUT, mt5.DEAL_ENTRY_OUT_BY)
+
 class MT5Connector:
     def __init__(self):
         account_raw = os.getenv('MT5_ACCOUNT', '').strip()
@@ -166,8 +172,8 @@ class MT5Connector:
         # Get deal time
         deal_time = datetime.fromtimestamp(deal.time)
         
-        # Get deal type string
-        deal_type = "BUY" if deal.type == 0 else "SELL"
+        # A closing deal is the opposite side of the position it closes
+        deal_type = "SELL" if deal.type == mt5.DEAL_TYPE_BUY else "BUY"
         
         trade_data = {
             'tradeNumber': deal.ticket,
@@ -193,7 +199,8 @@ class MT5Connector:
                 'lastUpdate': int(datetime.now().timestamp() * 1000),  # milliseconds
                 'account': self.account,
                 'server': self.server,
-                'balance': account_info.balance if account_info else 0
+                'balance': account_info.balance if account_info else 0,
+                'currency': account_info.currency if account_info else '',
             }
             self.db_ref.child('mt5Status').set(status_data)
         except Exception as e:
@@ -201,59 +208,75 @@ class MT5Connector:
     
     def sync_trades_to_firebase(self):
         """Sync new trades to Firebase Realtime Database"""
-        deals = self.get_closed_deals(days=30)
-        
-        if not deals:
-            print("No deals to sync")
-            # Update connection status even if no new trades
-            self.update_connection_status(True)
-            return
-        
-        # Filter only OUT deals (position closures)
-        closed_positions = [d for d in deals if d.entry == 1]  # 1 = OUT
-        
-        if not closed_positions:
-            print("No closed positions found")
-        else:
-            print(f"Found {len(closed_positions)} closed positions")
-        
-        # Get current trades from Firebase
-        trades_ref = self.db_ref.child('trades')
-        existing_trades = trades_ref.get() or {}
-        existing_tickets = {data.get('mt5Ticket') for data in existing_trades.values() if isinstance(data, dict) and 'mt5Ticket' in data}
-        
-        # Get account balance (account_info() returns None if MT5 dropped mid-sync)
+        # Read the balance first (account_info() returns None if MT5 dropped mid-sync)
         account_info = mt5.account_info()
         if account_info is None:
             print(f"⚠️  Could not read account info, error code: {mt5.last_error()}. Skipping this sync.")
             return
-        account_balance = account_info.balance
-        
+
+        deals = self.get_closed_deals(days=HISTORY_DAYS)
+
+        if not deals:
+            # Update connection status even if no new trades
+            self.update_connection_status(True)
+            return
+
+        # Walk back from the current balance through every balance-affecting deal
+        # (trades, deposits, fees) so each trade records the balance it actually
+        # started from, not "current balance minus its own P/L".
+        ordered = sorted(deals, key=lambda d: (d.time_msc, d.ticket))
+        balance_before = {}
+        running = account_info.balance
+        for d in reversed(ordered):
+            running -= d.profit + d.commission + d.swap + getattr(d, 'fee', 0.0)
+            balance_before[d.ticket] = running
+
+        # Position closures: OUT, IN/OUT (reversal) and OUT_BY (close-by), buy/sell only
+        closed_positions = [
+            d for d in ordered
+            if d.entry in CLOSING_ENTRIES and d.type in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL)
+        ]
+
+        trades_ref = self.db_ref.child('trades')
+        existing_trades = trades_ref.get() or {}
+
+        updates = {}
         new_trades_count = 0
-        
-        # Process deals in chronological order
-        sorted_deals = sorted(closed_positions, key=lambda x: x.time)
-        
-        for deal in sorted_deals:
-            # Skip if already synced
-            if deal.ticket in existing_tickets:
-                continue
-            
-            # Calculate starting balance (current balance - profit)
-            starting_balance = account_balance - (deal.profit + deal.commission + deal.swap)
-            
-            trade_data = self.convert_deal_to_trade(deal, starting_balance)
-            
-            # Add to Firebase Realtime Database
-            trades_ref.child(str(deal.ticket)).set(trade_data)
-            print(f"✅ Synced trade #{deal.ticket}: {trade_data['symbol']} | P/L: {trade_data['profitLoss']}")
-            
-            new_trades_count += 1
-        
+        fixed_count = 0
+        for deal in closed_positions:
+            key = str(deal.ticket)
+            starting_balance = round(balance_before[deal.ticket], 2)
+            existing = existing_trades.get(key)
+
+            if not isinstance(existing, dict):
+                trade_data = self.convert_deal_to_trade(deal, starting_balance)
+                updates[key] = trade_data
+                new_trades_count += 1
+                print(f"✅ New trade #{deal.ticket}: {trade_data['symbol']} | P/L: {trade_data['profitLoss']}")
+            else:
+                # Correct records written by older versions of this script
+                # (wrong starting balance, BUY/SELL swapped in the note)
+                expected = self.convert_deal_to_trade(deal, starting_balance)
+                changed = False
+                if abs((existing.get('startingBalance') or 0) - starting_balance) > 0.005:
+                    updates[f"{key}/startingBalance"] = starting_balance
+                    changed = True
+                if existing.get('note') != expected['note']:
+                    updates[f"{key}/note"] = expected['note']
+                    changed = True
+                fixed_count += changed
+
+        if updates:
+            # One multi-path write instead of one request per trade
+            trades_ref.update(updates)
+        if new_trades_count:
+            print(f"✅ Synced {new_trades_count} new trade(s)")
+        if fixed_count:
+            print(f"🔧 Corrected {fixed_count} trade(s)")
+
         # Sync deposit/withdrawal transactions
-        transactions = self.get_deposit_withdrawal_history(days=30)
+        transactions = self.get_deposit_withdrawal_history(days=HISTORY_DAYS)
         if transactions:
-            print(f"\nFound {len(transactions)} deposit/withdrawal transactions")
             transactions_ref = self.db_ref.child('depositWithdrawal')
             existing_transactions = transactions_ref.get() or {}
             existing_transaction_tickets = {data.get('ticket') for data in existing_transactions.values() if isinstance(data, dict) and 'ticket' in data}
@@ -273,7 +296,6 @@ class MT5Connector:
         
         # Update connection status after syncing
         self.update_connection_status(True)
-        print(f"\n✅ Synced {new_trades_count} new trades to Firebase")
     
     def monitor_continuous(self, interval=10):
         """Continuously monitor for new trades with auto-reconnection"""

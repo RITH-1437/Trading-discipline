@@ -1,33 +1,57 @@
-import { useState, useEffect } from 'react';
-import { TradingTrade, DisciplineRules } from './types';
+import { useState, useEffect, useMemo } from 'react';
+import { TradingTrade, DisciplineRules, MT5StatusData } from './types';
 import {
   subscribeTradingTrades,
-  saveTradingTrades,
   subscribeDisciplineRules,
   saveDisciplineRules,
-  clearAllData,
-  subscribeDepositWithdrawal
+  subscribeDepositWithdrawal,
+  subscribeMT5Status,
+  deleteTrade,
 } from './storage';
-import { getTodayTrades, determineTradingStatus } from './utils';
+import {
+  getTodayTrades,
+  determineTradingStatus,
+  filterRecentTrades,
+  buildLedger,
+  buildDayStats,
+  formatMoney,
+  formatSignedMoney,
+  getTodayDate,
+  sortChronological,
+} from './utils';
 import { MT5Status } from './components/MT5Status';
 import { DisciplineStatus } from './components/DisciplineStatus';
 import { HistoryTable } from './components/HistoryTable';
 import { TotalSummary } from './components/TotalSummary';
 import { BalanceChart } from './components/BalanceChart';
 import { FlowDiagram } from './components/FlowDiagram';
+import { EquityChart } from './components/EquityChart';
+import { DailyBreakdown } from './components/DailyBreakdown';
 
 /**
  * Main App Component
  * Trading Discipline Dashboard - real-time MT5 sync with daily discipline rules.
  */
 function App() {
-  const [trades, setTrades] = useState<TradingTrade[]>([]);
+  const [allTrades, setAllTrades] = useState<TradingTrade[]>([]);
   const [rules, setRules] = useState<DisciplineRules>({ maxDailyLossPercent: 6, dailyProfitTargetPercent: 16.5 });
   const [depositWithdrawalTotals, setDepositWithdrawalTotals] = useState({ totalDeposits: 0, totalWithdrawals: 0 });
+  const [mt5Status, setMT5Status] = useState<MT5StatusData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingProgress, setLoadingProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [showFlow, setShowFlow] = useState(false);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  // Re-render at midnight so "today" rolls over without a reload
+  const [today, setToday] = useState(getTodayDate);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const d = getTodayDate();
+      setToday((prev) => (prev === d ? prev : d));
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Subscribe to real-time Firebase updates
   useEffect(() => {
@@ -37,7 +61,7 @@ function App() {
       const unsubscribeTrades = subscribeTradingTrades(
         (newTrades) => {
           setLoadingProgress(100);
-          setTrades(newTrades);
+          setAllTrades(newTrades);
           setError(null);
           setLoading(false);
         },
@@ -47,19 +71,15 @@ function App() {
           setLoading(false);
         }
       );
-
-      const unsubscribeRules = subscribeDisciplineRules((newRules) => {
-        setRules(newRules);
-      });
-
-      const unsubscribeDepositWithdrawal = subscribeDepositWithdrawal((totals) => {
-        setDepositWithdrawalTotals(totals);
-      });
+      const unsubscribeRules = subscribeDisciplineRules(setRules);
+      const unsubscribeDepositWithdrawal = subscribeDepositWithdrawal(setDepositWithdrawalTotals);
+      const unsubscribeStatus = subscribeMT5Status(setMT5Status);
 
       return () => {
         unsubscribeTrades();
         unsubscribeRules();
         unsubscribeDepositWithdrawal();
+        unsubscribeStatus();
       };
     } catch (err: any) {
       console.error('Unexpected error:', err);
@@ -70,20 +90,10 @@ function App() {
 
   const handleDeleteTrade = async (tradeId: string) => {
     try {
-      const newTrades = trades.filter((t) => t.id !== tradeId);
-      await saveTradingTrades(newTrades);
+      await deleteTrade(tradeId);
     } catch (err) {
       console.error('Error deleting trade:', err);
       alert('Failed to delete trade. Please try again.');
-    }
-  };
-
-  const handleClearAll = async () => {
-    try {
-      await clearAllData();
-    } catch (err) {
-      console.error('Error clearing data:', err);
-      alert('Failed to clear all data.');
     }
   };
 
@@ -91,17 +101,26 @@ function App() {
     await saveDisciplineRules(newRules);
   };
 
-  // Derived values (no static/fake data: empty = 0 / last known)
-  const todayTrades = getTodayTrades(trades);
+  const currency = mt5Status?.currency;
+
+  // Everything below works on the same 30-day window the connector syncs
+  const trades = useMemo(() => filterRecentTrades(allTrades), [allTrades, today]);
+  const ledger = useMemo(() => buildLedger(trades), [trades]);
+  const dayStats = useMemo(() => buildDayStats(trades, rules), [trades, rules]);
+
+  const todayTrades = useMemo(() => sortChronological(getTodayTrades(trades)), [trades, today]);
   const todayProfitLoss = todayTrades.reduce((sum, trade) => sum + trade.profitLoss, 0);
-  const lastTrade = trades.length > 0 ? trades[0] : null;
-  const todayStartBalance = todayTrades.length > 0 ? todayTrades[0].startingBalance : (lastTrade?.startingBalance ?? 0);
-  const currentStatus =
-    todayTrades.length > 0 ? determineTradingStatus(todayProfitLoss, todayStartBalance, rules) : 'CONTINUE';
+  // Today's limits are measured from the balance before the first trade of the day
+  const todayStartBalance =
+    todayTrades.length > 0
+      ? todayTrades[0].startingBalance
+      : mt5Status?.balance ?? ledger[ledger.length - 1]?.balanceAfter ?? 0;
+  const currentStatus = determineTradingStatus(todayProfitLoss, todayStartBalance, rules);
   const profitTargetAmount = (todayStartBalance * rules.dailyProfitTargetPercent) / 100;
   const maxLossAmount = (todayStartBalance * rules.maxDailyLossPercent) / 100;
-  const netWorth = depositWithdrawalTotals.totalDeposits - depositWithdrawalTotals.totalWithdrawals + trades.reduce((sum, t) => sum + t.profitLoss, 0);
-  const totalProfitLoss = trades.reduce((sum, t) => sum + t.profitLoss, 0);
+  const periodProfitLoss = trades.reduce((sum, t) => sum + t.profitLoss, 0);
+  const todayStats = dayStats.find((d) => d.date === today);
+  const balance = mt5Status?.balance ?? ledger[ledger.length - 1]?.balanceAfter ?? 0;
 
   if (loading || error) {
     return (
@@ -161,7 +180,7 @@ function App() {
                 <div className="h-2 rounded-full bg-blue-500 transition-all duration-300" style={{ width: `${loadingProgress}%` }}></div>
               </div>
               <div className="mt-2 text-sm text-gray-400 tabular-nums">{loadingProgress}%</div>
-              {trades.length > 0 && <div className="mt-2 text-sm text-blue-400">Loaded {trades.length} trades...</div>}
+              
             </div>
           )}
         </div>
@@ -200,28 +219,37 @@ function App() {
             <div className="dash-card p-4">
               <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Today's P/L</p>
               <p className={`mt-1 text-xl font-bold tabular-nums ${todayProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
-                {todayProfitLoss >= 0 ? '+' : ''}{todayProfitLoss.toFixed(2)}$
+                {formatSignedMoney(todayProfitLoss, currency)}
               </p>
-              <p className="mt-1 text-xs text-gray-500">{todayTrades.length} trade{todayTrades.length === 1 ? '' : 's'} today</p>
+              <p className="mt-1 text-xs text-gray-500">
+                {todayTrades.length} trade{todayTrades.length === 1 ? '' : 's'} today
+                {todayStartBalance > 0 && ` · ${((todayProfitLoss / todayStartBalance) * 100).toFixed(2)}%`}
+              </p>
             </div>
             <div className="dash-card p-4">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Net Worth</p>
-              <p className={`mt-1 text-xl font-bold tabular-nums ${netWorth >= 0 ? 'text-profit' : 'text-loss'}`}>
-                {netWorth >= 0 ? '+' : ''}{netWorth.toFixed(2)}$
-              </p>
-              <p className="mt-1 text-xs text-gray-500">Deposits - withdrawals + P/L</p>
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Balance</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-dark-text">{formatMoney(balance, currency)}</p>
+              <p className="mt-1 text-xs text-gray-500">Live from MT5</p>
             </div>
             <div className="dash-card p-4">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Total P/L</p>
-              <p className={`mt-1 text-xl font-bold tabular-nums ${totalProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
-                {totalProfitLoss >= 0 ? '+' : ''}{totalProfitLoss.toFixed(2)}$
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">30-day P/L</p>
+              <p className={`mt-1 text-xl font-bold tabular-nums ${periodProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
+                {formatSignedMoney(periodProfitLoss, currency)}
               </p>
-              <p className="mt-1 text-xs text-gray-500">All synced trades</p>
+              <p className="mt-1 text-xs text-gray-500">{trades.length} trades over {dayStats.length} days</p>
             </div>
             <div className="dash-card p-4">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Total Trades</p>
-              <p className="mt-1 text-xl font-bold tabular-nums text-dark-text">{trades.length}</p>
-              <p className="mt-1 text-xs text-gray-500">Last balance: {(lastTrade?.startingBalance ?? 0).toFixed(2)}$</p>
+              <p className="text-[11px] font-medium uppercase tracking-wider text-gray-400">Room left today</p>
+              <p className="mt-1 text-xl font-bold tabular-nums text-dark-text">
+                {currentStatus === 'CONTINUE' ? formatMoney(maxLossAmount + todayProfitLoss, currency) : 'Stop'}
+              </p>
+              <p className="mt-1 text-xs text-gray-500">
+                {currentStatus === 'CONTINUE'
+                  ? `before max loss · ${formatMoney(Math.max(0, profitTargetAmount - todayProfitLoss), currency)} to target`
+                  : todayStats && todayStats.tradesAfterStop > 0
+                    ? `${todayStats.tradesAfterStop} trade(s) taken after stop`
+                    : 'Daily limit reached'}
+              </p>
             </div>
           </div>
         </header>
@@ -254,46 +282,50 @@ function App() {
                   todayPnL={todayProfitLoss}
                   profitTargetAmount={profitTargetAmount}
                   maxLossAmount={maxLossAmount}
+                  currency={currency}
                 />
               </div>
             )}
           </div>
 
-          {/* Main grid: discipline + status + balance + summary */}
+          {/* Rules, connection, performance */}
           <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
-            <div className="space-y-4 sm:space-y-6 lg:col-span-2">
-              <div className="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2">
-                <DisciplineStatus
-                  latestDay={lastTrade}
-                  rules={rules}
-                  onUpdateRules={handleUpdateRules}
-                  todayTrades={todayTrades}
-                />
-                <MT5Status tradesCount={trades.length} />
-              </div>
-
-              <BalanceChart
-                latestDay={lastTrade}
-                allTrades={trades}
-                totalDeposits={depositWithdrawalTotals.totalDeposits}
-                totalWithdrawals={depositWithdrawalTotals.totalWithdrawals}
-              />
-            </div>
-
-            <div className="space-y-4 sm:space-y-6">
-              <TotalSummary days={trades} />
-            </div>
+            <DisciplineStatus
+              rules={rules}
+              onUpdateRules={handleUpdateRules}
+              todayTradeCount={todayTrades.length}
+              todayProfitLoss={todayProfitLoss}
+              todayStartBalance={todayStartBalance}
+              currentStatus={currentStatus}
+              currency={currency}
+            />
+            <MT5Status status={mt5Status} tradesCount={trades.length} />
+            <TotalSummary ledger={ledger} days={dayStats} currency={currency} />
           </div>
 
-          {/* Trade history (single, clean table) */}
-          <div className="w-full">
-            <HistoryTable
-              days={trades}
-              rules={rules}
-              onDeleteDay={handleDeleteTrade}
-              onClearAll={handleClearAll}
+          {/* Equity curve + money in/out */}
+          <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
+            <div className="lg:col-span-2">
+              <EquityChart ledger={ledger} currency={currency} />
+            </div>
+            <BalanceChart
+              latestDay={trades[0] ?? null}
+              allTrades={trades}
+              totalDeposits={depositWithdrawalTotals.totalDeposits}
+              totalWithdrawals={depositWithdrawalTotals.totalWithdrawals}
+              currency={currency}
             />
           </div>
+
+          <DailyBreakdown days={dayStats} currency={currency} selectedDate={selectedDate} onSelectDate={setSelectedDate} />
+
+          <HistoryTable
+            ledger={ledger}
+            currency={currency}
+            selectedDate={selectedDate}
+            onClearDate={() => setSelectedDate(null)}
+            onDeleteTrade={handleDeleteTrade}
+          />
         </main>
       </div>
     </div>

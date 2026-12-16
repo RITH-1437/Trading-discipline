@@ -1,12 +1,15 @@
 import React from 'react';
-import { TradingTrade, DisciplineRules, TradingStatus } from '../types';
-import { determineTradingStatus } from '../utils';
+import { DisciplineRules, TradingStatus } from '../types';
+import { formatMoney, formatSignedMoney } from '../utils';
 
 interface DisciplineStatusProps {
-  latestDay: TradingTrade | null;
   rules: DisciplineRules;
   onUpdateRules: (rules: DisciplineRules) => void;
-  todayTrades: TradingTrade[];
+  todayTradeCount: number;
+  todayProfitLoss: number;
+  todayStartBalance: number;
+  currentStatus: TradingStatus;
+  currency?: string;
 }
 
 /**
@@ -14,26 +17,34 @@ interface DisciplineStatusProps {
  * Displays current trading status based on discipline rules
  * Now checks against TOTAL daily P/L, not individual trades
  */
-export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({ 
-  latestDay, 
+export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
   rules,
   onUpdateRules,
-  todayTrades
+  todayTradeCount,
+  todayProfitLoss,
+  todayStartBalance,
+  currentStatus,
+  currency,
 }) => {
   const [isEditing, setIsEditing] = React.useState(false);
   const [maxLoss, setMaxLoss] = React.useState(rules.maxDailyLossPercent.toString());
   const [profitTarget, setProfitTarget] = React.useState(rules.dailyProfitTargetPercent.toString());
   
-  // Calculate today's total P/L
-  const todayProfitLoss = todayTrades.reduce((sum, trade) => sum + trade.profitLoss, 0);
-  const todayStartBalance =
-    todayTrades.length > 0
-      ? todayTrades[0].startingBalance
-      : (latestDay?.startingBalance ?? 0);
-  
-  const currentStatus: TradingStatus = todayTrades.length > 0
-    ? determineTradingStatus(todayProfitLoss, todayStartBalance, rules)
-    : 'CONTINUE';
+  // Keep the form in step with rules that change elsewhere (another tab, first load)
+  React.useEffect(() => {
+    if (!isEditing) {
+      setMaxLoss(rules.maxDailyLossPercent.toString());
+      setProfitTarget(rules.dailyProfitTargetPercent.toString());
+    }
+  }, [rules, isEditing]);
+
+  const profitTargetAmount = (todayStartBalance * rules.dailyProfitTargetPercent) / 100;
+  const maxLossAmount = (todayStartBalance * rules.maxDailyLossPercent) / 100;
+  // Progress from -max loss (0%) through 0 (50%) to +target (100%)
+  const progress =
+    todayProfitLoss >= 0
+      ? 50 + Math.min(50, profitTargetAmount > 0 ? (todayProfitLoss / profitTargetAmount) * 50 : 0)
+      : 50 - Math.min(50, maxLossAmount > 0 ? (-todayProfitLoss / maxLossAmount) * 50 : 0);
   
   const getStatusConfig = () => {
     switch (currentStatus) {
@@ -56,8 +67,8 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
           icon: '🟡',
           text: 'CONTINUE',
           color: 'bg-warning/10 border-warning text-warning',
-          message: todayTrades.length > 0 
-            ? `Within limits. ${todayTrades.length} trade(s) today.`
+          message: todayTradeCount > 0
+            ? `Within limits. ${todayTradeCount} trade(s) today.`
             : 'Within limits. Trade with discipline.'
         };
     }
@@ -171,30 +182,49 @@ export const DisciplineStatus: React.FC<DisciplineStatusProps> = ({
           <div className="mb-6 space-y-3">
             <div className="mb-4 rounded-lg border border-dark-border/60 bg-dark-bg p-3.5">
               <div className="mb-1 text-xs text-gray-400">Today's Starting Balance</div>
-              <div className="text-lg font-bold text-dark-text tabular-nums">{todayStartBalance.toFixed(2)}¢</div>
+              <div className="text-lg font-bold text-dark-text tabular-nums">{formatMoney(todayStartBalance, currency)}</div>
             </div>
             
             <div className="flex items-center justify-between gap-2 text-sm">
               <span className="text-gray-400">Max Daily Loss:</span>
               <span className="font-medium text-loss tabular-nums">
-                {rules.maxDailyLossPercent}% (-{((todayStartBalance * rules.maxDailyLossPercent) / 100).toFixed(2)}¢)
+                {rules.maxDailyLossPercent}% ({formatSignedMoney(-maxLossAmount, currency)})
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-sm">
               <span className="text-gray-400">Daily Target:</span>
               <span className="font-medium text-profit tabular-nums">
-                {rules.dailyProfitTargetPercent}% (+{((todayStartBalance * rules.dailyProfitTargetPercent) / 100).toFixed(2)}¢)
+                {rules.dailyProfitTargetPercent}% ({formatSignedMoney(profitTargetAmount, currency)})
               </span>
             </div>
             
-            {todayTrades.length > 0 && (
-              <div className="mt-3 flex items-center justify-between gap-2 border-t border-dark-border pt-2.5 text-sm">
+            <div className="mt-3 border-t border-dark-border pt-2.5">
+              <div className="flex items-center justify-between gap-2 text-sm">
                 <span className="text-gray-400">Today's P/L:</span>
                 <span className={`font-bold tabular-nums ${todayProfitLoss >= 0 ? 'text-profit' : 'text-loss'}`}>
-                  {todayProfitLoss >= 0 ? '+' : ''}{todayProfitLoss.toFixed(2)}¢
+                  {formatSignedMoney(todayProfitLoss, currency)}
                 </span>
               </div>
-            )}
+              {/* Where today sits between max loss and target */}
+              <div
+                className="relative mt-2.5 h-2 rounded-full bg-dark-bg"
+                role="meter"
+                aria-label="Today's P/L between max loss and target"
+                aria-valuemin={-maxLossAmount}
+                aria-valuemax={profitTargetAmount}
+                aria-valuenow={todayProfitLoss}
+              >
+                <div className="absolute inset-y-0 left-1/2 w-px bg-gray-600" />
+                <div
+                  className={`absolute inset-y-0 ${todayProfitLoss >= 0 ? 'left-1/2 rounded-r-full bg-profit' : 'rounded-l-full bg-loss'}`}
+                  style={todayProfitLoss >= 0 ? { width: `${progress - 50}%` } : { left: `${progress}%`, width: `${50 - progress}%` }}
+                />
+              </div>
+              <div className="mt-1 flex justify-between text-[10px] text-gray-500">
+                <span>Max loss</span>
+                <span>Target</span>
+              </div>
+            </div>
           </div>
           
           <div className={`rounded-lg border-2 p-5 text-center sm:p-6 ${status.color}`}>

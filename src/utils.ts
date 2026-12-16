@@ -1,198 +1,165 @@
-import { TradingTrade, DisciplineRules, TradeStats, TradingStatus, DailySummaryData } from './types';
+import { TradingTrade, DisciplineRules, TradingStatus, LedgerRow, DayStats } from './types';
+
+/** Days of history the dashboard shows (matches HISTORY_DAYS in mt5_connector.py) */
+export const HISTORY_DAYS = 30;
 
 /**
- * Get today's date in YYYY-MM-DD format
+ * Local YYYY-MM-DD. The connector stamps `date` in local time, so "today"
+ * must be local too (toISOString() is UTC and rolls over at the wrong hour).
  */
-export const getTodayDate = (): string => {
-  const now = new Date();
-  return now.toISOString().split('T')[0];
+export const toLocalDate = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
 };
 
-/**
- * Get date from timestamp in YYYY-MM-DD format
- */
-export const getDateFromTimestamp = (timestamp: number): string => {
-  return new Date(timestamp).toISOString().split('T')[0];
+export const getTodayDate = (): string => toLocalDate(new Date());
+
+/** Trades closed in the last `days` days (inclusive of today) */
+export const filterRecentTrades = (trades: TradingTrade[], days = HISTORY_DAYS): TradingTrade[] => {
+  const from = new Date();
+  from.setHours(0, 0, 0, 0);
+  from.setDate(from.getDate() - (days - 1));
+  const fromDate = toLocalDate(from);
+  return trades.filter((t) => t.date >= fromDate);
 };
 
-/**
- * Group trades by date
- */
-export const groupTradesByDate = (trades: TradingTrade[]): Map<string, TradingTrade[]> => {
-  const grouped = new Map<string, TradingTrade[]>();
-  
-  trades.forEach(trade => {
-    const date = trade.date;
-    if (!grouped.has(date)) {
-      grouped.set(date, []);
-    }
-    grouped.get(date)!.push(trade);
-  });
-  
-  return grouped;
-};
+/** Trades sorted oldest first (input is not mutated) */
+export const sortChronological = (trades: TradingTrade[]): TradingTrade[] =>
+  [...trades].sort((a, b) => a.timestamp - b.timestamp || a.tradeNumber - b.tradeNumber);
 
-/**
- * Get all trades for today
- */
 export const getTodayTrades = (trades: TradingTrade[]): TradingTrade[] => {
   const today = getTodayDate();
-  return trades.filter(trade => trade.date === today);
+  return trades.filter((trade) => trade.date === today);
 };
 
-/**
- * Calculate total P/L for a specific date
- */
-export const calculateDailyProfitLoss = (trades: TradingTrade[], date: string): number => {
-  return trades
-    .filter(trade => trade.date === date)
-    .reduce((sum, trade) => sum + trade.profitLoss, 0);
-};
+const endingBalance = (t: TradingTrade): number =>
+  t.startingBalance + t.profitLoss + (t.deposit || 0) - (t.withdrawal || 0);
 
 /**
- * Get daily summaries from trades
+ * Running balance and drawdown for every trade, in one O(n) pass.
+ * Each trade's own startingBalance is the anchor, so deposits between
+ * trades don't count as profit and the curve stays exact.
  */
-export const getDailySummaries = (trades: TradingTrade[]): DailySummaryData[] => {
-  const grouped = groupTradesByDate(trades);
-  const summaries: DailySummaryData[] = [];
-  
-  grouped.forEach((dayTrades, date) => {
-    const sortedTrades = dayTrades.sort((a, b) => a.timestamp - b.timestamp);
-    const totalProfitLoss = sortedTrades.reduce((sum, t) => sum + t.profitLoss, 0);
-    const totalDeposits = sortedTrades.reduce((sum, t) => sum + (t.deposit || 0), 0);
-    const totalWithdrawals = sortedTrades.reduce((sum, t) => sum + (t.withdrawal || 0), 0);
-    const startingBalance = sortedTrades[0].startingBalance;
-    const endingBalance = startingBalance + totalProfitLoss + totalDeposits - totalWithdrawals;
-    
-    summaries.push({
-      date,
-      trades: sortedTrades,
-      totalProfitLoss,
-      startingBalance,
-      endingBalance,
-      tradeCount: sortedTrades.length,
-    });
+export const buildLedger = (trades: TradingTrade[]): LedgerRow[] => {
+  const ordered = sortChronological(trades);
+  let peak = 0;
+  return ordered.map((trade) => {
+    const balanceAfter = endingBalance(trade);
+    peak = Math.max(peak, trade.startingBalance, balanceAfter);
+    const drawdownPercent = peak > 0 ? ((peak - balanceAfter) / peak) * 100 : 0;
+    return { trade, balanceAfter, drawdownPercent };
   });
-  
-  return summaries.sort((a, b) => a.date.localeCompare(b.date));
 };
 
-/**
- * Calculate total balance up to a specific trade
- */
-export const calculateTotalBalance = (trades: TradingTrade[], currentIndex: number): number => {
-  if (currentIndex < 0 || trades.length === 0) {
-    return trades[0]?.startingBalance || 0;
-  }
-  
-  if (currentIndex === 0) {
-    const trade = trades[0];
-    return trade.startingBalance + trade.profitLoss + (trade.deposit || 0) - (trade.withdrawal || 0);
-  }
-  
-  const previousTotal = calculateTotalBalance(trades, currentIndex - 1);
-  const currentTrade = trades[currentIndex];
-  return previousTotal + currentTrade.profitLoss + (currentTrade.deposit || 0) - (currentTrade.withdrawal || 0);
-};
-
-/**
- * Calculate maximum drawdown percentage
- */
-export const calculateMaxDrawdown = (trades: TradingTrade[]): number => {
-  if (trades.length === 0) return 0;
-  
-  let peak = trades[0].startingBalance;
-  let maxDrawdown = 0;
-  
-  trades.forEach((_, index) => {
-    const currentBalance = calculateTotalBalance(trades, index);
-    
-    if (currentBalance > peak) {
-      peak = currentBalance;
-    }
-    
-    const drawdown = ((peak - currentBalance) / peak) * 100;
-    if (drawdown > maxDrawdown) {
-      maxDrawdown = drawdown;
-    }
-  });
-  
-  return maxDrawdown;
-};
-
-/**
- * Determine trading status based on discipline rules
- * Checks against DAILY profit/loss, not individual trade
- */
 export const determineTradingStatus = (
   dailyProfitLoss: number,
   startingBalance: number,
   rules: DisciplineRules
 ): TradingStatus => {
+  if (startingBalance <= 0) return 'CONTINUE';
   const profitTarget = (startingBalance * rules.dailyProfitTargetPercent) / 100;
   const maxLoss = -((startingBalance * rules.maxDailyLossPercent) / 100);
-  
-  if (dailyProfitLoss >= profitTarget) {
-    return 'TARGET_HIT';
-  }
-  if (dailyProfitLoss <= maxLoss) {
-    return 'MAX_LOSS';
-  }
+
+  if (dailyProfitLoss >= profitTarget) return 'TARGET_HIT';
+  if (dailyProfitLoss <= maxLoss) return 'MAX_LOSS';
   return 'CONTINUE';
 };
 
 /**
- * Calculate statistics for a specific trade
+ * Per-day results against the rules, newest day first. Also counts trades
+ * taken after the day already hit its target or max loss: the rule breaks.
  */
-export const calculateTradeStats = (
-  trades: TradingTrade[],
-  tradeIndex: number,
-  rules: DisciplineRules
-): TradeStats => {
-  const trade = trades[tradeIndex];
-  const totalBalance = calculateTotalBalance(trades, tradeIndex);
-  const drawdown = calculateMaxDrawdown(trades.slice(0, tradeIndex + 1));
-  const isWin = trade.profitLoss > 0;
-  
-  // Calculate total P/L for the day this trade belongs to
-  const dailyProfitLoss = calculateDailyProfitLoss(trades, trade.date);
-  const status = determineTradingStatus(dailyProfitLoss, trade.startingBalance, rules);
-  
-  return {
-    totalBalance,
-    drawdown,
-    isWin,
-    status,
-    dailyProfitLoss,
-  };
-};
-
-/**
- * Get starting balance for new trade
- * Uses the ending balance of the last trade. Returns 0 when there is no data.
- */
-export const getStartingBalanceForNewTrade = (trades: TradingTrade[]): number => {
-  if (trades.length === 0) {
-    return 0;
+export const buildDayStats = (trades: TradingTrade[], rules: DisciplineRules): DayStats[] => {
+  const byDate = new Map<string, TradingTrade[]>();
+  for (const t of sortChronological(trades)) {
+    const list = byDate.get(t.date);
+    if (list) list.push(t);
+    else byDate.set(t.date, [t]);
   }
 
-  return calculateTotalBalance(trades, trades.length - 1);
+  const days: DayStats[] = [];
+  byDate.forEach((dayTrades, date) => {
+    const startingBalance = dayTrades[0].startingBalance;
+    let running = 0;
+    let stopped = false;
+    let tradesAfterStop = 0;
+    let profitLossAfterStop = 0;
+
+    for (const t of dayTrades) {
+      if (stopped) {
+        tradesAfterStop += 1;
+        profitLossAfterStop += t.profitLoss;
+      }
+      running += t.profitLoss;
+      if (!stopped && determineTradingStatus(running, startingBalance, rules) !== 'CONTINUE') {
+        stopped = true;
+      }
+    }
+
+    days.push({
+      date,
+      trades: dayTrades,
+      startingBalance,
+      profitLoss: running,
+      profitLossPercent: startingBalance > 0 ? (running / startingBalance) * 100 : 0,
+      wins: dayTrades.filter((t) => t.profitLoss > 0).length,
+      losses: dayTrades.filter((t) => t.profitLoss < 0).length,
+      status: determineTradingStatus(running, startingBalance, rules),
+      tradesAfterStop,
+      profitLossAfterStop,
+    });
+  });
+
+  return days.sort((a, b) => b.date.localeCompare(a.date));
 };
 
 /**
- * Format currency for display
+ * Currency display. A "USC" account is a cent account, shown with ¢.
  */
-export const formatCurrency = (amount: number): string => {
-  const sign = amount >= 0 ? '+' : '';
-  return `${sign}${amount.toFixed(2)}¢`;
+export const currencySymbol = (currency?: string): string => {
+  switch ((currency || '').toUpperCase()) {
+    case 'USC':
+      return '¢';
+    case 'USD':
+      return '$';
+    case 'EUR':
+      return '€';
+    case 'GBP':
+      return '£';
+    case '':
+      return '';
+    default:
+      return ` ${currency}`;
+  }
 };
 
-/**
- * Format percentage for display
- */
-export const formatPercentage = (value: number): string => {
-  return `${value.toFixed(2)}%`;
+const numberFormat = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** 1,234.56¢ */
+export const formatMoney = (amount: number, currency?: string): string =>
+  `${numberFormat.format(amount)}${currencySymbol(currency)}`;
+
+/** +1,234.56¢ / -12.00¢ */
+export const formatSignedMoney = (amount: number, currency?: string): string =>
+  `${amount > 0 ? '+' : ''}${formatMoney(amount, currency)}`;
+
+export const formatPercentage = (value: number): string => `${value.toFixed(2)}%`;
+
+export const formatSignedPercentage = (value: number): string => `${value > 0 ? '+' : ''}${value.toFixed(2)}%`;
+
+/** "Mon, Dec 15" from YYYY-MM-DD, without timezone shifting */
+export const formatDayLabel = (date: string): string => {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 };
 
-// Legacy exports for backward compatibility
-export const calculateDayStats = calculateTradeStats;
+export const formatTime = (timestamp: number): string =>
+  new Date(timestamp).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/** "XAUUSDc | BUY | Vol: 0.01" -> "BUY" */
+export const tradeSide = (trade: TradingTrade): string | null => {
+  const match = trade.note?.match(/\b(BUY|SELL)\b/);
+  return match ? match[1] : null;
+};
